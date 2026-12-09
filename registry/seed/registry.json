@@ -43,6 +43,11 @@
         "cls": "s-ref"
       },
       {
+        "key": "later",
+        "label": "Later / optional",
+        "cls": "s-ref"
+      },
+      {
         "key": "off",
         "label": "Not used",
         "cls": "s-off"
@@ -59,7 +64,7 @@
     "extra_fields": [
       {
         "key": "res",
-        "label": "Spatial resolution / unit"
+        "label": "Granularity"
       },
       {
         "key": "licence",
@@ -79,7 +84,117 @@
       "folder": "city_dashboard/registry",
       "data_root": "urban-tree-detection/data",
       "decided": "2026-11-25"
-    }
+    },
+    "ingredients": [
+      {
+        "key": "trees",
+        "label": "Trees"
+      },
+      {
+        "key": "units",
+        "label": "Area units"
+      },
+      {
+        "key": "people",
+        "label": "Residents"
+      },
+      {
+        "key": "socio",
+        "label": "Socioeconomics"
+      },
+      {
+        "key": "buildings",
+        "label": "Buildings"
+      },
+      {
+        "key": "check",
+        "label": "Check data"
+      }
+    ],
+    "levels": [
+      {
+        "key": "country",
+        "label": "Across cities",
+        "hint": "city totals compared between cities",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          },
+          "note": "Only as many cities as are processed (see the Cities tab)."
+        }
+      },
+      {
+        "key": "city",
+        "label": "City",
+        "hint": "one city as a whole",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          }
+        }
+      },
+      {
+        "key": "bg",
+        "label": "Neighbourhood",
+        "hint": "census block group, ~600–3,000 people",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          }
+        }
+      },
+      {
+        "key": "block",
+        "label": "Block",
+        "hint": "census block, often tens of people",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people"
+          ],
+          "not_published": {
+            "socio": "Income etc. are not published below block group; use the block group's values",
+            "buildings": ""
+          },
+          "note": "Block counts carry privacy noise: sum blocks, don't read single ones."
+        }
+      },
+      {
+        "key": "building",
+        "label": "Building",
+        "hint": "trees around each residential building",
+        "rules": {
+          "required": [
+            "trees",
+            "buildings",
+            "people"
+          ],
+          "not_published": {
+            "units": "The building is the unit",
+            "socio": "Not published per building; parcels (later) or the block group's values"
+          }
+        }
+      }
+    ]
   },
   "datasets": [
     {
@@ -99,7 +214,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Points (lidar density of each survey)",
+        "res": "Point",
         "licence": "Own"
       },
       "links": [],
@@ -147,7 +262,9 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "usgs-laz-training",
@@ -172,7 +289,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Varies by survey",
+        "res": "Point (density per survey)",
         "licence": "Public domain (US Government)"
       },
       "checklist": [
@@ -212,7 +329,9 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "ahn-netherlands",
@@ -237,7 +356,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Varies by AHN edition",
+        "res": "Point",
         "licence": "Open (check exact terms)"
       },
       "checklist": [
@@ -276,7 +395,9 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "naip",
@@ -302,7 +423,7 @@
         "source_used": "Planetary Computer STAC"
       },
       "extra": {
-        "res": "0.6 m pixels",
+        "res": "0.6 m pixel",
         "licence": "Public domain"
       },
       "checklist": [
@@ -350,6 +471,16 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Lidar and NAIP years can differ by several years; some mismatches in the comparison come from that, not the model."
         }
+      ],
+      "levels": [
+        "country",
+        "city",
+        "bg",
+        "block",
+        "building"
+      ],
+      "provides": [
+        "check"
       ]
     },
     {
@@ -376,7 +507,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "NAIP pixels; labels are points",
+        "res": "0.6 m pixel; labels per tree",
         "licence": "MIT / CC BY 4.0"
       },
       "checklist": [
@@ -424,6 +555,12 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Not every patch is fully labelled; use the labelled-area layer before counting misses."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "check"
       ]
     },
     {
@@ -442,7 +579,7 @@
         "status": "requested"
       },
       "extra": {
-        "res": "—",
+        "res": "Unknown",
         "licence": "—"
       },
       "links": [],
@@ -486,7 +623,15 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "city",
+        "bg",
+        "block"
+      ],
+      "provides": [
+        "check"
+      ]
     },
     {
       "id": "3dep-city-lidar",
@@ -512,7 +657,7 @@
         "source_used": "s3 usgs-lidar-public via PDAL"
       },
       "extra": {
-        "res": "Survey density; runs at 4, 8 pts/m² and full",
+        "res": "Point; runs at 4, 8 pts/m² and full",
         "licence": "Public domain (US Government)"
       },
       "checklist": [
@@ -566,7 +711,17 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city",
+        "bg",
+        "block",
+        "building"
+      ],
+      "provides": [
+        "trees"
+      ]
     },
     {
       "id": "3dep-survey-list",
@@ -590,7 +745,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Survey polygons",
+        "res": "Survey area",
         "licence": "See repository"
       },
       "checklist": [
@@ -630,7 +785,9 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "tiger-places-2020",
@@ -654,7 +811,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Place polygons",
+        "res": "City",
         "licence": "Public domain"
       },
       "checklist": [
@@ -695,7 +852,14 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city"
+      ],
+      "provides": [
+        "units"
+      ]
     },
     {
       "id": "tiger-bg-2020",
@@ -719,7 +883,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Block group (~600–3,000 people)",
+        "res": "Block group",
         "licence": "Public domain"
       },
       "checklist": [
@@ -760,7 +924,13 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "bg"
+      ],
+      "provides": [
+        "units"
+      ]
     },
     {
       "id": "decennial-2020-bg",
@@ -825,7 +995,15 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city",
+        "bg"
+      ],
+      "provides": [
+        "people"
+      ]
     },
     {
       "id": "acs-2022-5yr",
@@ -843,7 +1021,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Block group (finest published level)",
+        "res": "Block group",
         "licence": "Public domain"
       },
       "links": [],
@@ -892,6 +1070,14 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Socioeconomic variables exist only down to block group; anything finer is modelled. Margins of error are large for small block groups."
         }
+      ],
+      "levels": [
+        "country",
+        "city",
+        "bg"
+      ],
+      "provides": [
+        "socio"
       ]
     },
     {
@@ -920,7 +1106,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "Block (often tens of people)",
+        "res": "Block",
         "licence": "Public domain"
       },
       "checklist": [
@@ -970,6 +1156,14 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "2020 block counts carry deliberate privacy noise: use sums of blocks, not single blocks."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "units",
+        "people"
       ]
     },
     {
@@ -979,7 +1173,7 @@
       "use": "Age, sex, households and owner vs renter per block, beyond the counts in the block shapefile.",
       "scope": "People and buildings",
       "group": "Population and socioeconomics",
-      "use_status": "main",
+      "use_status": "later",
       "version": "2020 DHC",
       "coverage": "Blocks of each processed city",
       "access": "Free API key (same as census.py)",
@@ -1041,7 +1235,21 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "34611d34",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): residents per block already come with the block file. DHC adds age and owner/renter per block: only for questions on who is exposed (elderly and heat, renters vs owners) at block level; otherwise the block group ACS covers it."
+        }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
+      ]
     },
     {
       "id": "usa-structures",
@@ -1069,7 +1277,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "Building footprint",
+        "res": "Building",
         "licence": "US Government work"
       },
       "checklist": [
@@ -1125,6 +1333,12 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "POP_MEDIAN (per-building population) is modelled: use with care, not as a measurement."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
       ]
     },
     {
@@ -1134,7 +1348,7 @@
       "use": "Cross-check of building outlines; no use type.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "check",
+      "use_status": "off",
       "version": "—",
       "coverage": "US, ~130 M footprints",
       "access": "Free (ODbL)",
@@ -1149,7 +1363,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "Building footprint",
+        "res": "Building",
         "licence": "ODbL"
       },
       "checklist": [
@@ -1191,7 +1405,19 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "Only needed if USA Structures has gaps."
+        },
+        {
+          "id": "ae16e8c7",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Not used (2026-11-25): only a backup for gaps in USA Structures, which placed 99.8% of Tempe's residents and has the building use that Microsoft lacks."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
       ]
     },
     {
@@ -1201,7 +1427,7 @@
       "use": "Building outlines and heights from the same flight as the trees (no year mismatch); cross-check of USA Structures.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "check",
+      "use_status": "later",
       "version": "—",
       "coverage": "Processed cities",
       "access": "Own derivation",
@@ -1210,7 +1436,7 @@
         "status": "wanted"
       },
       "extra": {
-        "res": "Building footprint + height",
+        "res": "Building (+ height)",
         "licence": "Public domain source"
       },
       "links": [],
@@ -1254,7 +1480,20 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "b0cbb89b",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): USA Structures already gives footprints and heights. Only as a check (missed buildings, heights from the same flight as the trees) if something looks wrong."
+        }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
+      ]
     },
     {
       "id": "county-parcels",
@@ -1263,7 +1502,7 @@
       "use": "Per-property value, year built, land use, owner-occupied: the closest to household socioeconomics.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "ref",
+      "use_status": "later",
       "version": "—",
       "coverage": "Differs by county",
       "access": "Varies by county; no free national source",
@@ -1316,7 +1555,20 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "812fb2cd",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): the only per-home source of value, year built and owner-occupancy, but every county differs: one pilot city at most (Tempe: Maricopa County Assessor)."
+        }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "socio"
+      ]
     },
     {
       "id": "enviroatlas-dasymetric",
@@ -1325,7 +1577,7 @@
       "use": "2020 block counts spread onto 30 m pixels by land cover; residents near trees, or block groups cut by the processed area.",
       "scope": "People and buildings",
       "group": "Population and socioeconomics",
-      "use_status": "check",
+      "use_status": "off",
       "version": "v1.1",
       "coverage": "Conterminous US",
       "access": "Free",
@@ -1340,7 +1592,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "30 m",
+        "res": "30 m pixel",
         "licence": "Public domain"
       },
       "checklist": [
@@ -1382,7 +1634,20 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "Possibly redundant once blocks + buildings are in."
+        },
+        {
+          "id": "af6f7f8d",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Not used (2026-11-25): spreads the same block counts over 30 m pixels; our block counts spread over actual residential buildings do this more precisely."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
       ]
     },
     {
@@ -1407,7 +1672,7 @@
         "status": "unavailable"
       },
       "extra": {
-        "res": "~30 m (1 arc-second)",
+        "res": "30 m pixel",
         "licence": "CC BY 4.0"
       },
       "checklist": [
@@ -1450,6 +1715,13 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Decided 2026-11-24 not to use: census counts are spread over cells with buildings, so tree-covered cells get fewer people by construction. Blocks + buildings do the same with finer, real inputs."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
       ]
     }
   ]

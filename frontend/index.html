@@ -28,13 +28,67 @@
       <button class="btn small latlon-btn" :class="{ active: latlonOn }" @click="latlonOn = !latlonOn"
               :title="latlonOn ? 'On: click the map to get the latitude / longitude of a spot. Click to switch off.' : 'Switch on, then click the map to get the latitude / longitude of a spot'">
         📍 Lat/lon {{ latlonOn ? 'on' : 'off' }}</button>
+      <!-- map buttons: trees, buildings, NDVI (top left, next to the zoom buttons) -->
+      <div class="map-tools" v-if="city">
+        <button class="btn small" :class="{ active: show.trees }" :disabled="!layerInfo || !layerInfo.tree_runs.length"
+                @click="show.trees = !show.trees"
+                :title="layerInfo && layerInfo.tree_runs.length ? 'Every detected tree as a green disc of its crown size' : 'No trees for the map yet: after the result tables, run map_points.py on the cluster and refresh'">
+          🌳 Trees</button>
+        <button class="btn small" :class="{ active: show.buildings }" :disabled="!layerInfo || !layerInfo.buildings"
+                @click="show.buildings = !show.buildings"
+                :title="layerInfo && layerInfo.buildings ? 'Building footprints, coloured by use' : 'No buildings yet: see the Buildings step in To do'">
+          🏠 Buildings</button>
+        <button class="btn small" :class="{ active: show.ndvi }" :disabled="!layerInfo || !layerInfo.ndvi"
+                @click="show.ndvi = !show.ndvi"
+                :title="layerInfo && layerInfo.ndvi ? 'Greenness from NAIP aerial images instead of the normal map colours' : 'No NDVI picture yet: see the Greenness step in To do'">
+          🛰 NDVI</button>
+        <div class="map-note" v-if="mapNote">{{ mapNote }}</div>
+        <div class="map-note" v-if="show.buildings && !sel">Click a building to select it</div>
+      </div>
+      <!-- one building: trees within a radius, with downloads -->
+      <div class="sel-card" v-if="city && sel">
+        <div class="sel-head">
+          <div><b>{{ sel.building.building_type || sel.building.building_use }}</b>
+            <div class="muted small">{{ sel.building.building_address || 'no address' }}{{ sel.building.building_zip ? ', ' + sel.building.building_zip : '' }} · ID {{ sel.building.building_id }}</div></div>
+          <button class="link close" @click="clearSelection" title="Close">✕</button>
+        </div>
+        <div class="small sel-facts">
+          <span v-if="isNum(sel.building.building_residents_est)">Residents (estimate) <b>{{ sel.building.building_residents_est.toFixed(1) }}</b></span>
+          <span v-if="isNum(sel.building.building_height_m) && sel.building.building_height_m > 0">Height <b>{{ sel.building.building_height_m.toFixed(1) }} m</b></span>
+          <span v-if="sel.block.block_geoid">Block <b>{{ sel.block.block_geoid.slice(-4) }}</b> ({{ sel.block.block_residents_2020 }} residents)</span>
+          <span v-if="sel.block_group.bg_median_household_income">Block group income <b>${{ Math.round(+sel.block_group.bg_median_household_income).toLocaleString() }}</b></span>
+        </div>
+        <label class="sel-slider">Radius <b>{{ selR }} m</b> from the building's centre
+          <input type="range" min="10" max="500" step="5" v-model.number="selR"></label>
+        <div class="sel-stats" v-if="sel.summary.trees_available">
+          <div><b>{{ sel.summary.trees.toLocaleString() }}</b><span>trees</span></div>
+          <div><b>{{ Math.round(sel.summary.crown_volume_m3_sum).toLocaleString() }}</b><span>m³ crown volume</span></div>
+          <div><b>{{ (100 * sel.summary.crown_area_share_of_circle).toFixed(1) }}%</b><span>crown area / circle</span></div>
+          <div><b>{{ sel.summary.height_m_median != null ? sel.summary.height_m_median.toFixed(1) + ' m' : '–' }}</b><span>median height</span></div>
+        </div>
+        <p class="muted small" v-else>No trees for this city on the map yet (needs a processed run); the download still has the building and census values.</p>
+        <div class="sel-dl">Download
+          <a class="btn small" :href="selUrl('csv')">CSV</a>
+          <a class="btn small" :href="selUrl('geojson')">GeoJSON</a>
+          <span class="muted small" v-if="sel.summary.run">run {{ sel.summary.run }}</span></div>
+      </div>
       <div class="map-legend" v-if="!city">
         <div v-for="s in statusList" :key="s.key" class="leg-row"><span class="dot" :class="'st-' + s.key"></span>{{ s.label }}</div>
       </div>
-      <div class="map-legend" v-if="city && tab === 'results' && pictureLegend">
-        <div class="leg-title">{{ pictureLegend.title }}</div>
-        <div v-for="l in pictureLegend.rows" :key="l.label" class="leg-row"><span class="swatch" :style="{ background: l.color }"></span>{{ l.label }}</div>
-        <div class="muted small">Cells of {{ results.layers.cell_m }} m, for looking only; the numbers use 1 m.</div>
+      <div class="map-legend" v-if="city && (pictureLegend || show.buildings || show.trees)">
+        <template v-if="pictureLegend">
+          <div class="leg-title">{{ pictureLegend.title }}</div>
+          <div v-for="l in pictureLegend.rows" :key="l.label" class="leg-row"><span class="swatch" :style="{ background: l.color }"></span>{{ l.label }}</div>
+          <div class="muted small">Cells of {{ layerInfo.ndvi.cell_m }} m, for looking only.</div>
+        </template>
+        <template v-if="show.trees">
+          <div class="leg-title">Trees <span class="muted small">({{ treeRun }})</span></div>
+          <div class="leg-row"><span class="dot tree"></span>one tree, drawn at its crown size</div>
+        </template>
+        <template v-if="show.buildings">
+          <div class="leg-title">Buildings</div>
+          <div v-for="(c, u) in USE_COLORS" :key="u" class="leg-row"><span class="swatch" :style="{ background: c }"></span>{{ u }}</div>
+        </template>
       </div>
       <div class="map-legend" v-else-if="city && tab === 'results' && legend.length">
         <div class="leg-title">{{ varLabel(mapVar) }}</div>
@@ -70,18 +124,21 @@
           <span v-for="s in statusList" :key="s.key"><b>{{ countBy(s.key) }}</b> {{ s.label.toLowerCase() }}</span>
         </div>
         <table class="list">
-          <thead><tr><th>City</th><th>Status</th><th class="r">Steps</th><th class="r" title="Lidar points per m²: measured on the tiles when available, otherwise an estimate over the whole survey">Lidar pts/m²</th><th class="r">Trees</th></tr></thead>
+          <thead><tr><th>City</th><th>Status</th><th v-if="study.use_verdict" title="From the density check: which sample the city belongs to">Sample</th><th class="r">Steps</th><th class="r" title="Lidar points per m²: measured on the tiles when available, otherwise an estimate over the whole survey">Lidar pts/m²</th><th class="r">Trees</th></tr></thead>
           <tbody>
             <tr v-for="c in sortedCities" :key="c.name" @click="openCity(c.name)">
               <td><b>{{ c.label }}</b> <span class="muted">{{ c.state }}</span></td>
               <td><span class="chip" :class="'st-' + c.status"><span class="dot" :class="'st-' + c.status"></span>{{ statusLabel(c.status) }}</span></td>
+              <td v-if="study.use_verdict"><span v-if="c.sample" class="sample" :class="'sm-' + c.sample" :title="sampleInfo[c.sample] && sampleInfo[c.sample].title">{{ sampleInfo[c.sample] ? sampleInfo[c.sample].label : c.sample }}</span><span v-else class="muted">not checked</span></td>
               <td class="r">{{ c.steps_done }}/{{ c.steps_total }}</td>
               <td class="r">{{ c.density_measured ?? c.density_est ?? '–' }}<span class="muted" v-if="!c.density_measured && c.density_est"> est.</span></td>
               <td class="r">{{ c.trees != null ? fmt(c.trees) : '–' }}</td>
             </tr>
           </tbody>
         </table>
-        <p class="muted small">Every city is processed at 4 lidar points per m². Cities whose lidar reaches 8 get a second run at 8.</p>
+        <p class="muted small" v-if="study.use_verdict">Main sample: cities where at least 80% of the tiles reach 6 points per m², processed and compared at {{ study.main_density }}.
+          Robustness sample: those plus the cities that reach {{ study.second_density }}, compared at {{ study.second_density }}. The density check decides.</p>
+        <p class="muted small" v-else>Every city is processed at {{ study.main_density }} lidar points per m². Cities whose lidar reaches {{ study.second_density }} get a second run.</p>
       </div>
 
       <!-- ============ one city ============ -->
@@ -89,7 +146,22 @@
         <button class="link" @click="closeCity">← All cities</button>
         <h2>{{ city.label }} <span class="muted">{{ city.state }}</span>
           <span class="chip" :class="'st-' + city.status"><span class="dot" :class="'st-' + city.status"></span>{{ statusLabel(city.status) }}</span></h2>
-        <p class="muted" v-if="city.plan">{{ city.plan.area_km2 }} km² · {{ city.plan.n_tiles }} tiles · survey {{ city.plan.survey }}<template v-if="densityText"> · {{ densityText }}</template></p>
+        <p class="muted" v-if="city.plan">{{ city.plan.area_km2 }} km² · {{ city.plan.n_tiles }} tiles · survey {{ city.plan.survey }}<template v-if="city.plan.mosaic_target"> (and others, chosen per tile)</template><template v-if="densityText"> · {{ densityText }}</template></p>
+        <div class="density-box" v-if="study.use_verdict">
+          <template v-if="city.density_check">
+            <div><span class="sample" :class="'sm-' + city.sample" :title="sampleInfo[city.sample] && sampleInfo[city.sample].title">{{ city.sample_label }}</span>&nbsp;
+              <span class="small">{{ city.density_check.verdict.text }}</span>
+              <template v-if="city.required_run"><span class="muted small"> · the {{ runLabel(city.required_run) }} counts</span></template></div>
+            <div class="muted small">Tiles with lidar reaching {{ study.main_density }} points per m²: {{ pct(city.density_check.share_per_tile) }} with the best survey per tile,
+              {{ pct(city.density_check.share_single) }} with one survey ({{ city.density_check.best_single_survey }}) · reaching {{ study.second_density }}: {{ pct(city.density_check.share_4) }}
+              · median {{ city.density_check.median ?? '–' }} points per m² · {{ city.density_check.tiles_with_lidar }} of {{ city.density_check.tiles }} tiles have lidar</div>
+            <div class="muted small" v-if="city.density_check.verdict.needs_mosaic">Choosing the survey per tile (<code>plan.py --mosaic {{ study.main_density }}</code>) reaches clearly more tiles than one survey.</div>
+            <button class="link small" v-if="city.density_check.map" @click="showDensityMap = !showDensityMap">{{ showDensityMap ? 'Hide' : 'Show' }} the density map</button>
+            <img v-if="showDensityMap && city.density_check.map" :src="city.density_check.map" class="density-map" alt="Best point density per tile, and the survey chosen per tile">
+            <div class="muted small" v-if="showDensityMap">Rule: {{ city.density_check.verdict.rule }}.</div>
+          </template>
+          <div v-else class="muted small">Density not checked yet: see “Density check” in To do. Until then the {{ study.main_density }} points per m² run counts.</div>
+        </div>
         <div class="tabs">
           <button :class="{ on: tab === 'todo' }" @click="tab = 'todo'">To do <span class="count">{{ city.steps_done }}/{{ city.steps_total }}</span></button>
           <button :class="{ on: tab === 'results' }" @click="tab = 'results'">Results</button>
@@ -97,26 +169,31 @@
 
         <!-- ---- to do ---- -->
         <div v-if="tab === 'todo'">
+          <div class="gpu-toggle">
+            <label class="check" title="gpu_a100_short: A100, at most 30 min per job. Fewer tiles per job (CHUNK), so more jobs; a job that runs out of time is simply submitted again.">
+              <input type="checkbox" :checked="gpuShort" @change="setGpuShort($event.target.checked)"> GPU jobs on <code>gpu_a100_short</code> (30 min, smaller chunks)</label>
+          </div>
           <ol class="steps">
             <li v-for="s in city.steps" :key="s.key" :class="['step', 's-' + s.state, { next: s.next, optional: s.optional }]">
               <div class="step-head">
                 <span class="mark" :title="stateLabel(s.state)">{{ stateIcon(s.state) }}</span>
                 <div class="step-text">
                   <div class="step-title">{{ s.title }} <span class="badge" v-if="s.next">Next</span>
-                    <span class="badge opt" v-if="s.optional" title="Not needed for the city to count as done: one finished run (4 or 8 points per m²) is enough">Optional</span></div>
+                    <span class="badge opt" v-if="s.optional" :title="'Not needed for the city to count as done. ' + countsText">Optional</span></div>
                   <div class="step-detail">{{ s.detail }}</div>
                 </div>
                 <button class="link" v-if="s.command && !s.next" @click="open[s.key] = !open[s.key]">{{ open[s.key] ? 'Hide' : 'Command' }}</button>
               </div>
               <div class="cmd" v-if="s.command && (s.next || open[s.key])">
                 <div class="cmd-head"><span>Run on the cluster login node</span>
-                  <button class="btn small" @click="copy(s.command, s.key)">{{ copied === s.key ? 'Copied' : 'Copy' }}</button></div>
-                <pre>{{ s.command }}</pre>
-                <p class="muted small" v-if="s.why">{{ s.why }}</p>
+                  <button class="btn small" @click="copy(stepCommand(s), s.key)">{{ copied === s.key ? 'Copied' : 'Copy' }}</button></div>
+                <pre>{{ stepCommand(s) }}</pre>
+                <p class="muted small" v-if="gpuShort && s.why_short">{{ s.why_short }}</p>
+                <p class="muted small" v-else-if="s.why">{{ s.why }}</p>
               </div>
             </li>
           </ol>
-          <p class="muted small">One finished run, at 4 or at 8 points per m², is enough for the city to count as done; the other run's steps are optional.</p>
+          <p class="muted small">{{ countsText }}</p>
           <p class="muted small">After a step has finished on the cluster, press “Refresh from cluster” to update this list.</p>
         </div>
 
@@ -202,14 +279,9 @@
                   <label>Colour the map by <select v-model="mapVar">
                     <option v-for="v in treeVars" :key="v" :value="v">{{ varLabel(v) }}</option>
                     <option v-for="v in placeVars" :key="v" :value="v">{{ varLabel(v) }}</option></select></label>
-                  <label>Picture on the map <select v-model="picture">
-                    <option value="none">none (colour the block groups)</option>
-                    <option v-if="pictures.ndvi" value="ndvi">NDVI (NAIP)</option>
-                    <option v-if="pictures.compare" value="compare">Our canopy vs NDVI</option>
-                    <option v-if="pictures.canopy" value="canopy">Our canopy</option></select></label>
                   <label class="check"><input type="checkbox" v-model="wholeOnly"> only block groups fully inside the processed area</label>
                 </div>
-                <p class="muted small" v-if="!results.layers">No map pictures yet. On the cluster (<code>pdal</code> environment):
+                <p class="muted small" v-if="layerInfo && !layerInfo.ndvi">No NDVI picture for the map yet. On the cluster (<code>pdal</code> environment):
                   <code>python src/city/layers.py --city-dir data/cities/{{ city.name }}</code>, then <code>status.py</code> and refresh.</p>
 
                 <h3>{{ varLabel(yVar) }} against

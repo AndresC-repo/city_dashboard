@@ -108,6 +108,46 @@ form.edit input,form.edit select,form.edit textarea{font:inherit;font-size:14px;
 form.edit .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
 .hint{font-size:12px;color:var(--muted)}
 .empty{padding:30px 0;color:var(--muted)}
+/* overview table */
+.overview{margin-top:26px}
+.overview h2{margin:0 0 8px}
+.ov-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+table.ov{width:100%;border-collapse:collapse;font-size:13.5px}
+.ov th{text-align:left;font-weight:600;font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:8px 10px;white-space:nowrap}
+.ov td{padding:6px 10px;border-top:1px solid var(--line);vertical-align:top}
+.ov tr.band td{background:var(--bg);font-weight:600;font-size:12.5px}
+.ov tr.band td small{font-weight:400;color:var(--muted);margin-left:6px}
+.ov td.mk{text-align:center;font-weight:700;width:2.5em}
+.mk.yes{color:var(--main)} .mk.no{color:var(--bad)} .mk.off{color:var(--muted)} .mk.later{color:var(--ref)}
+.ov button.jump{font:inherit;background:none;border:0;padding:0;color:var(--fg);cursor:pointer;text-align:left}
+.ov button.jump:hover{color:var(--accent);text-decoration:underline}
+.ov .muted{color:var(--muted)}
+.ov td.c-part{white-space:nowrap}
+@media (max-width:640px){.ov .c-part,.ov .c-next{display:none}}
+/* readiness by level */
+.levels-bar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.levels-bar button{font:inherit;font-size:13px;padding:6px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--fg);cursor:pointer}
+.levels-bar button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--bg)}
+table.ready{margin-bottom:14px}
+.ready td,.ready th{text-align:center}
+.ready td:first-child,.ready th:first-child,.ready td.verdict,.ready th.verdict{text-align:left}
+.ready tr.lvl{cursor:pointer}
+.ready tr.lvl:hover td{background:var(--bg)}
+.ready tr.sel td{background:var(--accent-soft)}
+.ready .na{color:var(--muted);font-size:12px;font-style:italic}
+.ready .get{color:var(--check);font-weight:700}
+.ready .none{color:var(--bad);font-weight:700}
+.verdict .ok{color:var(--main);font-weight:600}
+.verdict .miss{color:var(--bad)}
+.ov-caption{font-size:13px;color:var(--muted);margin:4px 0 8px}
+/* collapsible entries */
+.arrow{font:inherit;background:none;border:0;padding:0 2px;color:var(--muted);cursor:pointer;width:1.2em}
+.name.btnlike{background:none;border:0;padding:0;font:inherit;font-weight:600;font-size:16px;color:var(--fg);cursor:pointer;text-align:left}
+.name.btnlike:hover{color:var(--accent)}
+.gran{font-size:12.5px;color:var(--muted)}
+.entry.closed{padding:9px 0}
+.entry{scroll-margin-top:170px}
+.details{display:grid;gap:6px;padding-left:22px}
 footer{margin-top:48px;font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:14px}
 @media (max-width:520px){dl{grid-template-columns:minmax(0,1fr)} dt{margin-top:4px}}
 </style>
@@ -118,8 +158,17 @@ footer{margin-top:48px;font-size:13px;color:var(--muted);border-top:1px solid va
   <h1 id="title">Data registry</h1>
   <p id="desc"></p>
   <div class="meta" id="meta"></div>
-  <div class="notes" id="notes" hidden></div>
 </header>
+
+
+<section class="overview" aria-label="Overview">
+  <h2>Overview</h2>
+  <div class="levels-bar" id="levels" aria-label="Level of analysis"></div>
+  <div class="ov-wrap" id="readyWrap"><table class="ov ready" id="ready"></table></div>
+  <p class="ov-caption" id="ovCaption"></p>
+  <div class="ov-wrap"><table class="ov" id="ov"></table></div>
+</section>
+<div class="notes" id="notes" hidden></div>
 
 <div class="progress" aria-label="Acquisition progress">
   <div class="stack" id="stack"></div>
@@ -135,6 +184,7 @@ footer{margin-top:48px;font-size:13px;color:var(--muted);border-top:1px solid va
 <div class="bar" role="search">
   <div class="row">
     <input type="search" id="q" placeholder="Search name, publisher, use, version, folder, comments…" aria-label="Search datasets">
+    <button class="btn" id="expandAll">Expand all</button><button class="btn" id="collapseAll">Collapse all</button>
     <button class="btn primary" id="addBtn">+ Add dataset</button>
   </div>
   <div class="row">
@@ -180,9 +230,10 @@ const CHECK_DEFAULT = ["Source and licence recorded","Exact release / version no
 
 /* ---------- state ---------- */
 let doc = null, rev = null, scanRes = {}, pending = null, saving = false, openIds = new Set(), editId = null;
-const F = {q:"", scope:"all", use:"all", acq:"all", open:false};
+const F = {q:"", scope:"all", use:"all", acq:"all", open:false, level:"all"};
 try{ Object.assign(F, JSON.parse(localStorage.getItem("registry-filters")||"{}")); }catch(e){}
 try{ JSON.parse(localStorage.getItem("registry-open")||"[]").forEach(i=>openIds.add(i)); }catch(e){}
+const expanded = new Set(); try{ JSON.parse(localStorage.getItem("registry-expanded")||"[]").forEach(i=>expanded.add(i)); }catch(e){}
 let author = ""; try{ author = localStorage.getItem("registry-author")||""; }catch(e){}
 
 const $ = id => document.getElementById(id);
@@ -194,7 +245,7 @@ const useOf = k => useList().find(u=>u.key===k) || {key:k,label:k||"—",cls:"s-
 const groups = () => doc.project.groups && doc.project.groups.length ? doc.project.groups : ["Other"];
 const scopes = () => (doc.project.scope && doc.project.scope.values) || [];
 const extras = () => doc.project.extra_fields || [];          // project-specific fields: [{key,label}]
-function persistUI(){ try{ localStorage.setItem("registry-filters", JSON.stringify(F));
+function persistUI(){ try{ localStorage.setItem("registry-filters", JSON.stringify(F)); localStorage.setItem("registry-expanded", JSON.stringify([...expanded]));
   localStorage.setItem("registry-open", JSON.stringify([...openIds])); }catch(e){} }
 function fmtBytes(b){ if(b==null) return ""; const u=["B","KB","MB","GB","TB"]; let i=0; while(b>=1024&&i<4){b/=1024;i++;} return b.toFixed(i?1:0)+" "+u[i]; }
 
@@ -308,10 +359,16 @@ function entry(d){
   const acqSel = `<select class="acq" data-act="acq" aria-label="Acquisition stage">${ACQ.map(x=>`<option value="${x.key}" ${x.key===a.key?"selected":""}>${x.label}</option>`).join("")}</select>`;
   const got = d.acquisition;
   const gotTxt = [got.date && ("on "+got.date), got.by && ("by "+got.by), got.source_used && ("from "+got.source_used)].filter(Boolean).join(" ");
-  return `<article class="entry" data-id="${esc(d.id)}">
-    <div class="top"><span class="name">${esc(d.name)}</span><span class="pill ${u.cls}">${esc(u.label)}</span>
+  const ex = expanded.has(d.id) || editId===d.id;
+  const gKey = extras().find(x=>/res|gran|unit/i.test(x.key)||/resolution|granular|unit/i.test(x.label))?.key;
+  const gran = gKey ? (d.extra||{})[gKey] : "";
+  return `<article class="entry ${ex?"":"closed"}" data-id="${esc(d.id)}">
+    <div class="top"><button class="arrow" data-act="expand" aria-expanded="${ex}" aria-label="${ex?"Hide":"Show"} details">${ex?"▾":"▸"}</button>
+      <button class="name btnlike" data-act="expand">${esc(d.name)}</button><span class="pill ${u.cls}">${esc(u.label)}</span>
       <span class="pill" style="background:color-mix(in srgb, ${a.color} 16%, transparent);color:${a.color}">${esc(a.label)}</span>
-      <span class="spacer"></span><button class="btn small" data-act="edit">${editId===d.id?"Close editor":"Edit"}</button></div>
+      ${gran && !ex ? `<span class="gran">${esc(gran)}</span>` : ""}
+      <span class="spacer"></span>${ex?`<button class="btn small" data-act="edit">${editId===d.id?"Close editor":"Edit"}</button>`:""}</div>
+    ${ex ? `<div class="details">
     <div class="pub">${esc(d.publisher)}</div>
     ${d.use?`<p class="use">${esc(d.use)}</p>`:""}
     <dl><dt>Download</dt><dd>${links}</dd>
@@ -320,6 +377,7 @@ function entry(d){
       <dt>Access</dt><dd>${esc(d.access)||"—"}</dd>
       <dt>Project folder</dt><dd>${d.path?(d.path.startsWith("(")?esc(d.path):`<code>${esc(d.path)}</code>`):"—"}${diskBadge(d)}</dd>
       ${extras().map(x=>`<dt>${esc(x.label)}</dt><dd>${esc((d.extra||{})[x.key])||"—"}</dd>`).join("")}
+      ${levelsCfg().length?`<dt>Usable at</dt><dd>${(d.levels||[]).map(levelLabel).map(esc).join(", ")||"—"}${(d.provides||[]).length?` <span class="hint">· gives ${(d.provides||[]).map(ingLabel).map(esc).join(", ")}</span>`:""}</dd>`:""}
       <dt>Acquired</dt><dd>${acqSel} ${gotTxt?`<span class="hint">${esc(gotTxt)}</span>`:""}</dd></dl>
     ${editId===d.id?editor(d):""}
     <details class="work" ${openIds.has(d.id)?"open":""} data-act="toggle">
@@ -332,7 +390,7 @@ function entry(d){
           <div style="margin-top:6px;display:grid;gap:6px;justify-items:start"><textarea data-comment placeholder="Add a comment (who said what, decisions, problems with the file…)" aria-label="New comment"></textarea>
           <button class="btn small" data-act="add-comment">Post${author?" as "+esc(author):""}</button></div></div>
       </div>
-    </details>
+    </details></div>` : ""}
   </article>`;
 }
 function editor(d){
@@ -353,14 +411,74 @@ function editor(d){
     <div class="two"><label>Acquired on<input name="acq_date" type="date" value="${esc(d.acquisition.date||"")}"></label>
       <label>Acquired by<input name="acq_by" value="${esc(d.acquisition.by||"")}"></label>
       <label>Actual source used (URL or person)<input name="acq_source" value="${esc(d.acquisition.source_used||"")}"></label></div>
+    ${levelsCfg().length?`<div class="two"><fieldset style="border:1px solid var(--line);border-radius:6px"><legend class="hint">Usable at level</legend>${levelsCfg().map(l=>`<label style="display:inline-flex;gap:6px;margin-right:10px"><input type="checkbox" name="levels" value="${esc(l.key)}" ${(d.levels||[]).includes(l.key)?"checked":""}>${esc(l.label)}</label>`).join("")}</fieldset>
+      <fieldset style="border:1px solid var(--line);border-radius:6px"><legend class="hint">Gives us</legend>${ingCfg().map(i=>`<label style="display:inline-flex;gap:6px;margin-right:10px"><input type="checkbox" name="provides" value="${esc(i.key)}" ${(d.provides||[]).includes(i.key)?"checked":""}>${esc(i.label)}</label>`).join("")}</fieldset></div>`:""}
     <label>Links, one per line: <code>Label | https://…</code><textarea name="links" rows="3">${esc(d.links.map(l=>l.label+" | "+l.url).join("\n"))}</textarea></label>
     <div class="row"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-act="edit">Cancel</button>
       <span class="spacer" style="flex:1"></span><button class="btn danger" type="button" data-act="delete">Delete dataset</button></div>
   </form>`;
 }
+const levelsCfg = () => doc.project.levels || [];
+const ingCfg = () => doc.project.ingredients || [];
+const levelLabel = k => (levelsCfg().find(l=>l.key===k)||{label:k}).label;
+const ingLabel = k => (ingCfg().find(i=>i.key===k)||{label:k}).label;
+function readiness(){
+  const L = levelsCfg(), I = ingCfg(); const box = $("readyWrap");
+  if(!L.length){ box.hidden = true; $("levels").innerHTML = ""; return; }
+  box.hidden = false;
+  $("levels").innerHTML = [["all","All levels"], ...L.map(l=>[l.key,l.label])].map(([k,l])=>
+    `<button data-level="${esc(k)}" aria-pressed="${F.level===k}">${esc(l)}</button>`).join("");
+  let h = `<thead><tr><th>Level</th>${I.map(i=>`<th>${esc(i.label)}</th>`).join("")}<th class="verdict">Can we test it now?</th></tr></thead><tbody>`;
+  for(const l of L){
+    const rule = l.rules || {}, na = rule.not_published || {}, req = rule.required || I.map(i=>i.key);
+    const missing = [];
+    const cells = I.map(i=>{
+      if(na[i.key] !== undefined) return `<td class="na" title="${esc(na[i.key])}">${esc(na[i.key] ? "n/a" : "—")}</td>`;
+      const ds = doc.datasets.filter(d=>(d.levels||[]).includes(l.key) && (d.provides||[]).includes(i.key) && d.use_status!=="off");
+      const have = ds.filter(d=>ACQ_MAP[d.acquisition.status]?.have), get = ds.filter(d=>!ACQ_MAP[d.acquisition.status]?.have && d.acquisition.status!=="unavailable");
+      const tip = ds.map(d=>d.name+" ("+(ACQ_MAP[d.acquisition.status]?.label||"")+")").join("\n") || "No dataset yet";
+      if(have.length) return `<td class="mk yes" title="${esc(tip)}">✓</td>`;
+      if(req.includes(i.key)) missing.push(i.label);
+      if(get.length) return `<td class="get" title="${esc(tip)}">○</td>`;
+      return req.includes(i.key) ? `<td class="none" title="${esc(tip)}">✗</td>` : `<td class="na" title="${esc(tip)}">—</td>`;
+    }).join("");
+    h += `<tr class="lvl ${F.level===l.key?"sel":""}" data-level="${esc(l.key)}"><td><b>${esc(l.label)}</b>${l.hint?`<div class="ov-caption" style="margin:0">${esc(l.hint)}</div>`:""}</td>${cells}
+      <td class="verdict">${missing.length ? `<span class="miss">Not yet: ${esc(missing.join(", "))}</span>` : `<span class="ok">Yes</span>`}${rule.note?`<div class="ov-caption" style="margin:0">${esc(rule.note)}</div>`:""}</td></tr>`;
+  }
+  $("ready").innerHTML = h + `</tbody>`;
+  $("ovCaption").textContent = "✓ in hand · ○ source found, still to get · ✗ no dataset yet · n/a not published at this level · — not needed. Hover a cell for the datasets. " +
+    (F.level==="all" ? "Table below: all datasets." : "Table below: datasets usable at "+levelLabel(F.level)+" level.");
+}
+function overview(){
+  readiness();
+  const gKey = extras().find(x=>/res|gran|unit/i.test(x.key)||/resolution|granular|unit/i.test(x.label))?.key;
+  const order = d => [scopes().indexOf(d.scope), groups().indexOf(d.group), d.name];
+  const cmp = (a,b) => { const x=order(a), y=order(b); return x[0]-y[0] || x[1]-y[1] || String(x[2]).localeCompare(y[2]); };
+  const have = d=>ACQ_MAP[d.acquisition.status]?.have, dropped = d=>d.acquisition.status==="unavailable" || d.use_status==="off";
+  const bands = [
+    ["In hand", "yes", "✓", d=>have(d)],
+    ["Still to get", "no", "✗", d=>!have(d) && !dropped(d) && d.use_status!=="later"],
+    ["Later (optional)", "later", "○", d=>!have(d) && !dropped(d) && d.use_status==="later"],
+    ["Not used or unavailable", "off", "–", d=>!have(d) && dropped(d)]];
+  let h = `<thead><tr><th>Have</th><th>Dataset</th><th class="c-part">${esc(doc.project.scope?.label||"Part")}</th><th>Granularity</th><th>Stage</th><th class="c-next">Next step</th></tr></thead><tbody>`;
+  for(const [label, cls, mark, test] of bands){
+    const rows = doc.datasets.filter(test).filter(d=>F.level==='all' || (d.levels||[]).includes(F.level)).sort(cmp); if(!rows.length) continue;
+    h += `<tr class="band"><td colspan="6">${label}<small>${rows.length}</small></td></tr>`;
+    for(const d of rows){
+      const a = ACQ_MAP[d.acquisition.status] || ACQ[0], next = d.next_steps.find(x=>!x.done);
+      h += `<tr><td class="mk ${cls}" aria-label="${label}">${mark}</td>
+        <td><button class="jump" data-jump="${esc(d.id)}">${esc(d.name)}</button></td>
+        <td class="c-part muted">${esc(d.scope||"—")}</td>
+        <td>${esc(gKey ? (d.extra||{})[gKey]||"—" : d.coverage||"—")}</td>
+        <td><span style="color:${a.color}">${esc(a.label)}</span></td>
+        <td class="c-next muted">${next ? esc(next.text)+(next.due?` (due ${esc(next.due)})`:"") : ""}</td></tr>`;
+    }
+  }
+  $("ov").innerHTML = h + "</tbody>";
+}
 function render(){
   if(!doc) return;
-  header();
+  header(); overview();
   const rows = doc.datasets.filter(match);
   $("count").textContent = rows.length+" of "+doc.datasets.length+" datasets";
   $("foot").textContent = "Revision "+rev+" · saved "+(doc.saved_at||"")+" · history kept on the server";
@@ -382,12 +500,23 @@ for(const [id,key] of [["f-scope","scope"],["f-use","use"],["f-acq","acq"]])
   $(id).addEventListener("click", e=>{ const b=e.target.closest("button"); if(!b) return; F[key]=b.dataset.v; persistUI(); render(); });
 $("f-open").onclick = ()=>{ F.open=!F.open; persistUI(); render(); };
 $("q").addEventListener("input", e=>{ F.q=e.target.value.trim(); persistUI(); render(); });
+function setLevel(k){ F.level = k; persistUI(); render(); }
+$("levels").addEventListener("click", e=>{ const b=e.target.closest("[data-level]"); if(b) setLevel(b.dataset.level); });
+$("ready").addEventListener("click", e=>{ const r=e.target.closest("tr[data-level]"); if(r) setLevel(F.level===r.dataset.level ? "all" : r.dataset.level); });
+$("expandAll").onclick = ()=>{ doc.datasets.filter(match).forEach(d=>expanded.add(d.id)); persistUI(); render(); };
+$("collapseAll").onclick = ()=>{ expanded.clear(); editId=null; persistUI(); render(); };
+$("ov").addEventListener("click", e=>{
+  const b = e.target.closest("[data-jump]"); if(!b) return; const d = byId(b.dataset.jump); if(!d) return;
+  if(!match(d)){ Object.assign(F, {q:"", scope:"all", use:"all", acq:"all", open:false}); }
+  expanded.add(d.id); persistUI(); render();
+  document.querySelector(`.entry[data-id="${CSS.escape(d.id)}"]`)?.scrollIntoView({block:"start", behavior:"smooth"});
+});
 $("addBtn").onclick = ()=>{
   const d = {id:uid(), name:"New dataset", publisher:"", use:"", scope:(F.scope!=="all"?F.scope:(scopes()[0]||"")),
     group:groups()[0], use_status:"main", version:"", coverage:"", access:"", path:"", links:[],
     acquisition:{status:"wanted"}, checklist:(doc.project.checklist_template||CHECK_DEFAULT).map(t=>({id:uid(),text:t,done:false})),
     next_steps:[], comments:[]};
-  doc.datasets.unshift(d); editId=d.id; openIds.add(d.id); F.q=""; F.acq="all"; F.use="all"; F.open=false;
+  doc.datasets.unshift(d); editId=d.id; openIds.add(d.id); expanded.add(d.id); F.q=""; F.acq="all"; F.use="all"; F.open=false;
   persistUI(); render(); queueSave();
   document.querySelector(`[data-id="${d.id}"]`)?.scrollIntoView({block:"center"});
 };
@@ -410,6 +539,7 @@ $("out").addEventListener("keydown", e=>{
 $("out").addEventListener("click", e=>{
   const b = e.target.closest("[data-act]"); if(!b || b.tagName==="DETAILS" || b.tagName==="SELECT" || b.type==="checkbox") return;
   const art = b.closest(".entry"); const d = art && byId(art.dataset.id); const act = b.dataset.act;
+  if(act==="expand"){ expanded.has(d.id) ? expanded.delete(d.id) : expanded.add(d.id); if(editId===d.id && !expanded.has(d.id)) editId=null; persistUI(); render(); return; }
   if(act==="edit"){ editId = editId===d.id ? null : d.id; render(); return; }
   if(act==="delete"){ if(confirm("Delete “"+d.name+"” and its checklist, steps and comments? (A copy stays in the server history.)")){
       doc.datasets = doc.datasets.filter(x=>x!==d); editId=null; render(); queueSave(); } return; }
@@ -424,7 +554,8 @@ $("out").addEventListener("click", e=>{
   if(act==="del-comment"){ if(confirm("Delete this comment?")){ d.comments = d.comments.filter(c=>c.id!==b.dataset.cid); render(); queueSave(); } return; }
 });
 $("out").addEventListener("submit", e=>{
-  e.preventDefault(); const f = e.target, d = byId(f.closest(".entry").dataset.id), v = Object.fromEntries(new FormData(f));
+  e.preventDefault(); const f = e.target, d = byId(f.closest(".entry").dataset.id), fd = new FormData(f), v = Object.fromEntries(fd);
+  if(levelsCfg().length){ d.levels = fd.getAll("levels"); d.provides = fd.getAll("provides"); }
   for(const k of ["name","publisher","use","scope","group","use_status","version","coverage","access","path"]) d[k] = (v[k]||"").trim();
   d.extra = Object.fromEntries(extras().map(x=>[x.key, (v["x_"+x.key]||"").trim()]).filter(([k,val])=>val));
   d.acquisition.date = v.acq_date || undefined; d.acquisition.by = v.acq_by.trim() || undefined; d.acquisition.source_used = v.acq_source.trim() || undefined;

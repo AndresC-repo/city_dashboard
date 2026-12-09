@@ -43,6 +43,11 @@
         "cls": "s-ref"
       },
       {
+        "key": "later",
+        "label": "Later / optional",
+        "cls": "s-ref"
+      },
+      {
         "key": "off",
         "label": "Not used",
         "cls": "s-off"
@@ -59,7 +64,7 @@
     "extra_fields": [
       {
         "key": "res",
-        "label": "Spatial resolution / unit"
+        "label": "Granularity"
       },
       {
         "key": "licence",
@@ -79,7 +84,117 @@
       "folder": "city_dashboard/registry",
       "data_root": "urban-tree-detection/data",
       "decided": "2026-11-25"
-    }
+    },
+    "ingredients": [
+      {
+        "key": "trees",
+        "label": "Trees"
+      },
+      {
+        "key": "units",
+        "label": "Area units"
+      },
+      {
+        "key": "people",
+        "label": "Residents"
+      },
+      {
+        "key": "socio",
+        "label": "Socioeconomics"
+      },
+      {
+        "key": "buildings",
+        "label": "Buildings"
+      },
+      {
+        "key": "check",
+        "label": "Check data"
+      }
+    ],
+    "levels": [
+      {
+        "key": "country",
+        "label": "Across cities",
+        "hint": "city totals compared between cities",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          },
+          "note": "Only as many cities as are processed (see the Cities tab)."
+        }
+      },
+      {
+        "key": "city",
+        "label": "City",
+        "hint": "one city as a whole",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          }
+        }
+      },
+      {
+        "key": "bg",
+        "label": "Neighbourhood",
+        "hint": "census block group, ~600–3,000 people",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people",
+            "socio"
+          ],
+          "not_published": {
+            "buildings": ""
+          }
+        }
+      },
+      {
+        "key": "block",
+        "label": "Block",
+        "hint": "census block, often tens of people",
+        "rules": {
+          "required": [
+            "trees",
+            "units",
+            "people"
+          ],
+          "not_published": {
+            "socio": "Income etc. are not published below block group; use the block group's values",
+            "buildings": ""
+          },
+          "note": "Block counts carry privacy noise: sum blocks, don't read single ones."
+        }
+      },
+      {
+        "key": "building",
+        "label": "Building",
+        "hint": "trees around each residential building",
+        "rules": {
+          "required": [
+            "trees",
+            "buildings",
+            "people"
+          ],
+          "not_published": {
+            "units": "The building is the unit",
+            "socio": "Not published per building; parcels (later) or the block group's values"
+          }
+        }
+      }
+    ]
   },
   "datasets": [
     {
@@ -99,7 +214,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Points (lidar density of each survey)",
+        "res": "Point",
         "licence": "Own"
       },
       "links": [],
@@ -147,7 +262,9 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "usgs-laz-training",
@@ -172,7 +289,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Varies by survey",
+        "res": "Point (density per survey)",
         "licence": "Public domain (US Government)"
       },
       "checklist": [
@@ -203,16 +320,20 @@
         {
           "id": "e047e9b8",
           "text": "Checked on one city (Tempe or Gainesville)",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "2f088fb5",
           "text": "Written up in the project docs",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "ahn-netherlands",
@@ -237,7 +358,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "Varies by AHN edition",
+        "res": "Point",
         "licence": "Open (check exact terms)"
       },
       "checklist": [
@@ -276,7 +397,9 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "naip",
@@ -302,7 +425,7 @@
         "source_used": "Planetary Computer STAC"
       },
       "extra": {
-        "res": "0.6 m pixels",
+        "res": "0.6 m pixel",
         "licence": "Public domain"
       },
       "checklist": [
@@ -350,6 +473,16 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Lidar and NAIP years can differ by several years; some mismatches in the comparison come from that, not the model."
         }
+      ],
+      "levels": [
+        "country",
+        "city",
+        "bg",
+        "block",
+        "building"
+      ],
+      "provides": [
+        "check"
       ]
     },
     {
@@ -376,7 +509,7 @@
         "by": "Andi"
       },
       "extra": {
-        "res": "NAIP pixels; labels are points",
+        "res": "0.6 m pixel; labels per tree",
         "licence": "MIT / CC BY 4.0"
       },
       "checklist": [
@@ -424,69 +557,13 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Not every patch is fully labelled; use the labelled-area layer before counting misses."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "check"
       ]
-    },
-    {
-      "id": "arcgis-ndvi",
-      "name": "NDVI layer (ArcGIS item aa9c87d6f17b452296252bd75005f6a4)",
-      "publisher": "ArcGIS Online (owner to confirm)",
-      "use": "Planned replacement for our NAIP-based NDVI once access is granted.",
-      "scope": "Model",
-      "group": "Imagery",
-      "use_status": "check",
-      "version": "—",
-      "coverage": "—",
-      "access": "Needs access to the item",
-      "path": "",
-      "acquisition": {
-        "status": "requested"
-      },
-      "extra": {
-        "res": "—",
-        "licence": "—"
-      },
-      "links": [],
-      "checklist": [
-        {
-          "id": "36a22bb7",
-          "text": "Source and licence recorded",
-          "done": false
-        },
-        {
-          "id": "e00357e2",
-          "text": "Exact release / survey noted",
-          "done": false
-        },
-        {
-          "id": "f09c4241",
-          "text": "Downloaded (HPC path noted)",
-          "done": false
-        },
-        {
-          "id": "1e6a8d0b",
-          "text": "Read by a pipeline script",
-          "done": false
-        },
-        {
-          "id": "e7cfe61b",
-          "text": "Checked on one city (Tempe or Gainesville)",
-          "done": false
-        },
-        {
-          "id": "cc8d4681",
-          "text": "Written up in the project docs",
-          "done": false
-        }
-      ],
-      "next_steps": [
-        {
-          "id": "6f835af3",
-          "text": "Get access, then note resolution, year and coverage",
-          "done": false,
-          "created": "2026-11-25"
-        }
-      ],
-      "comments": []
     },
     {
       "id": "3dep-city-lidar",
@@ -512,7 +589,7 @@
         "source_used": "s3 usgs-lidar-public via PDAL"
       },
       "extra": {
-        "res": "Survey density; runs at 4, 8 pts/m² and full",
+        "res": "Point; runs at 4, 8 pts/m² and full",
         "licence": "Public domain (US Government)"
       },
       "checklist": [
@@ -566,7 +643,17 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city",
+        "bg",
+        "block",
+        "building"
+      ],
+      "provides": [
+        "trees"
+      ]
     },
     {
       "id": "3dep-survey-list",
@@ -590,7 +677,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Survey polygons",
+        "res": "Survey area",
         "licence": "See repository"
       },
       "checklist": [
@@ -630,7 +717,9 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [],
+      "provides": []
     },
     {
       "id": "tiger-places-2020",
@@ -654,7 +743,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Place polygons",
+        "res": "City",
         "licence": "Public domain"
       },
       "checklist": [
@@ -695,7 +784,14 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city"
+      ],
+      "provides": [
+        "units"
+      ]
     },
     {
       "id": "tiger-bg-2020",
@@ -719,7 +815,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Block group (~600–3,000 people)",
+        "res": "Block group",
         "licence": "Public domain"
       },
       "checklist": [
@@ -760,7 +856,13 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "bg"
+      ],
+      "provides": [
+        "units"
+      ]
     },
     {
       "id": "decennial-2020-bg",
@@ -825,7 +927,15 @@
         }
       ],
       "next_steps": [],
-      "comments": []
+      "comments": [],
+      "levels": [
+        "country",
+        "city",
+        "bg"
+      ],
+      "provides": [
+        "people"
+      ]
     },
     {
       "id": "acs-2022-5yr",
@@ -843,7 +953,7 @@
         "status": "processed"
       },
       "extra": {
-        "res": "Block group (finest published level)",
+        "res": "Block group",
         "licence": "Public domain"
       },
       "links": [],
@@ -892,6 +1002,14 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Socioeconomic variables exist only down to block group; anything finer is modelled. Margins of error are large for small block groups."
         }
+      ],
+      "levels": [
+        "country",
+        "city",
+        "bg"
+      ],
+      "provides": [
+        "socio"
       ]
     },
     {
@@ -902,10 +1020,10 @@
       "scope": "People and buildings",
       "group": "Boundaries",
       "use_status": "main",
-      "version": "tl_2020_<STATEFIPS>_tabblock20.zip",
+      "version": "tl_2020_<STATEFIPS>_tabblock20.zip (2020 Census, POP20 / HOUSING20); Arizona downloaded 2026-11-25",
       "coverage": "All US blocks",
-      "access": "Free download",
-      "path": "(HPC: to decide)",
+      "access": "Free download, no key; fetched and clipped per city by src/city/blocks.py",
+      "path": "census/tiger2020/",
       "links": [
         {
           "label": "TABBLOCK20 folder",
@@ -917,32 +1035,39 @@
         }
       ],
       "acquisition": {
-        "status": "located"
+        "status": "processed",
+        "date": "2026-11-25",
+        "by": "Andi",
+        "source_used": "www2.census.gov TIGER2020/TABBLOCK20, tl_2020_04_tabblock20.zip (204 MB)"
       },
       "extra": {
-        "res": "Block (often tens of people)",
+        "res": "Block",
         "licence": "Public domain"
       },
       "checklist": [
         {
           "id": "778bcfdd",
           "text": "Source and licence recorded",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "af611582",
           "text": "Exact release / survey noted",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "3d655e79",
           "text": "Downloaded (HPC path noted)",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "3d50922b",
           "text": "Read by a pipeline script",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "66772a59",
@@ -957,10 +1082,18 @@
       ],
       "next_steps": [
         {
-          "id": "aa4a8a4f",
-          "text": "Download Arizona (tl_2020_04_tabblock20.zip) on the HPC for the Tempe pilot",
-          "done": false,
-          "created": "2026-11-25"
+          "id": "b637b17a",
+          "text": "Run blocks.py for Tempe (downloads the Arizona file once, clips to Tempe, gives residents per building)",
+          "done": true,
+          "created": "2026-11-25",
+          "done_at": "2026-11-25"
+        },
+        {
+          "id": "61620957",
+          "text": "Check: residents in city blocks = 180,587 (Tempe, 2020 Census); look at blocks with residents but no residential building",
+          "done": true,
+          "created": "2026-11-25",
+          "done_at": "2026-11-25"
         }
       ],
       "comments": [
@@ -969,7 +1102,27 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "2020 block counts carry deliberate privacy noise: use sums of blocks, not single blocks."
+        },
+        {
+          "id": "f7ab469d",
+          "author": "Claude",
+          "at": "2026-11-25T10:50:00Z",
+          "text": "Residents per building = block POP20 spread over the block's residential buildings by floor area (footprint x floors from HEIGHT, 3 m per floor). Block totals match the Census exactly; POP_MEDIAN kept as a cross-check. Output: cities/<city>/blocks/buildings_residents.csv."
+        },
+        {
+          "id": "c90b440e",
+          "author": "Claude",
+          "at": "2026-11-25T10:40:00Z",
+          "text": "Tempe: 1,945 blocks inside the limits, 180,587 residents (= the 2020 Census count for Tempe exactly), 82,626 housing units. Allocated to buildings: 180,218 (99.8%); 369 residents sit in blocks without any building in USA Structures; 11,505 went to non-residential buildings (fallback, mostly expected: ASU student halls and other group quarters)."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "units",
+        "people"
       ]
     },
     {
@@ -979,7 +1132,7 @@
       "use": "Age, sex, households and owner vs renter per block, beyond the counts in the block shapefile.",
       "scope": "People and buildings",
       "group": "Population and socioeconomics",
-      "use_status": "main",
+      "use_status": "later",
       "version": "2020 DHC",
       "coverage": "Blocks of each processed city",
       "access": "Free API key (same as census.py)",
@@ -1041,7 +1194,21 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "34611d34",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): residents per block already come with the block file. DHC adds age and owner/renter per block: only for questions on who is exposed (elderly and heat, renters vs owners) at block level; otherwise the block group ACS covers it."
+        }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
+      ]
     },
     {
       "id": "usa-structures",
@@ -1051,14 +1218,22 @@
       "scope": "People and buildings",
       "group": "Buildings",
       "use_status": "main",
-      "version": "To note (official site vs Data Lumos snapshot Deliverable20230502<ST>.zip)",
+      "version": "ArcGIS service USA_Structures_View (FEMA/ORNL), data last edited 2026-10-29; date of each download in summary.json",
       "coverage": "All US states and territories, >125 M structures",
-      "access": "Free",
-      "path": "(HPC: to decide)",
+      "access": "Free, public ArcGIS service, no key; downloaded per city with src/city/buildings.py",
+      "path": "cities/tempe/buildings/",
       "links": [
         {
           "label": "FEMA page",
           "url": "https://gis-fema.hub.arcgis.com/pages/usa-structures"
+        },
+        {
+          "label": "ArcGIS service (what buildings.py reads)",
+          "url": "https://services2.arcgis.com/FiaPA4ga0iQKduv3/ArcGIS/rest/services/USA_Structures_View/FeatureServer/0"
+        },
+        {
+          "label": "State zips (FEMA download site)",
+          "url": "https://disasters.geoplatform.gov/USA_Structures/"
         },
         {
           "label": "Data Lumos archive (May 2023)",
@@ -1066,27 +1241,33 @@
         }
       ],
       "acquisition": {
-        "status": "located"
+        "status": "processed",
+        "date": "2026-11-25",
+        "by": "Andi",
+        "source_used": "USA_Structures_View ArcGIS service via src/city/buildings.py"
       },
       "extra": {
-        "res": "Building footprint",
+        "res": "Building",
         "licence": "US Government work"
       },
       "checklist": [
         {
           "id": "23ea6004",
           "text": "Source and licence recorded",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "7ef6d8c7",
           "text": "Exact release / survey noted",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "f295c055",
           "text": "Downloaded (HPC path noted)",
-          "done": false
+          "done": true,
+          "done_at": "2026-11-25"
         },
         {
           "id": "9eaaaf94",
@@ -1106,16 +1287,24 @@
       ],
       "next_steps": [
         {
-          "id": "9c9136a2",
-          "text": "Download the Arizona file on the HPC for the Tempe pilot",
+          "id": "7a6f150b",
+          "text": "Optional: rerun buildings.py with --outline (adds IN_CITY; blocks.py already marks buildings by block)",
           "done": false,
           "created": "2026-11-25"
         },
         {
-          "id": "1c17c621",
-          "text": "Note which version (date) and whether POP_MEDIAN is in it",
-          "done": false,
-          "created": "2026-11-25"
+          "id": "edbab455",
+          "text": "Run buildings.py for Tempe (PC/WSL or HPC login node)",
+          "done": true,
+          "created": "2026-11-25",
+          "done_at": "2026-11-25"
+        },
+        {
+          "id": "fbfba2e4",
+          "text": "Clip to Tempe's city limits and keep residential buildings",
+          "done": true,
+          "created": "2026-11-25",
+          "done_at": "2026-11-25"
         }
       ],
       "comments": [
@@ -1124,7 +1313,31 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "POP_MEDIAN (per-building population) is modelled: use with care, not as a measurement."
+        },
+        {
+          "id": "a9f7e979",
+          "author": "Claude",
+          "at": "2026-11-25T10:10:00Z",
+          "text": "Using the live ArcGIS service instead of the 1.2 GB Arizona state zip: same data (37 fields incl. OCC_CLS, PRIM_OCC, HEIGHT, POP_MEDIAN), per city only, and newer (edited Oct 2026) than the 2023 state zips in the Data Lumos copy."
+        },
+        {
+          "id": "9ab62b5e",
+          "author": "Claude",
+          "at": "2026-11-25T10:30:00Z",
+          "text": "First run (box -111.99 33.31 -111.87 33.47, before IN_CITY existed): 99,109 buildings, 84,666 residential, POP_MEDIAN sum over residential 266,854. The box includes parts of neighbouring cities, so the totals are not Tempe's."
+        },
+        {
+          "id": "0a3d7213",
+          "author": "Claude",
+          "at": "2026-11-25T10:40:00Z",
+          "text": "Inside Tempe's city limits: 51,685 buildings, 43,015 residential (33,441 single family, 6,881 multi-family, 1,940 manufactured homes). POP_MEDIAN sum over residential = 141,854 vs 180,587 residents in the 2020 Census (-21%). POP_MEDIAN is not good enough as the residents count: take residents from Census blocks and spread them over the residential buildings in each block."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
       ]
     },
     {
@@ -1134,7 +1347,7 @@
       "use": "Cross-check of building outlines; no use type.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "check",
+      "use_status": "off",
       "version": "—",
       "coverage": "US, ~130 M footprints",
       "access": "Free (ODbL)",
@@ -1149,7 +1362,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "Building footprint",
+        "res": "Building",
         "licence": "ODbL"
       },
       "checklist": [
@@ -1191,7 +1404,19 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "Only needed if USA Structures has gaps."
+        },
+        {
+          "id": "ae16e8c7",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Not used (2026-11-25): only a backup for gaps in USA Structures, which placed 99.8% of Tempe's residents and has the building use that Microsoft lacks."
         }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
       ]
     },
     {
@@ -1201,7 +1426,7 @@
       "use": "Building outlines and heights from the same flight as the trees (no year mismatch); cross-check of USA Structures.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "check",
+      "use_status": "later",
       "version": "—",
       "coverage": "Processed cities",
       "access": "Own derivation",
@@ -1210,7 +1435,7 @@
         "status": "wanted"
       },
       "extra": {
-        "res": "Building footprint + height",
+        "res": "Building (+ height)",
         "licence": "Public domain source"
       },
       "links": [],
@@ -1254,7 +1479,20 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "b0cbb89b",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): USA Structures already gives footprints and heights. Only as a check (missed buildings, heights from the same flight as the trees) if something looks wrong."
+        }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "buildings"
+      ]
     },
     {
       "id": "county-parcels",
@@ -1263,7 +1501,7 @@
       "use": "Per-property value, year built, land use, owner-occupied: the closest to household socioeconomics.",
       "scope": "People and buildings",
       "group": "Buildings",
-      "use_status": "ref",
+      "use_status": "later",
       "version": "—",
       "coverage": "Differs by county",
       "access": "Varies by county; no free national source",
@@ -1316,7 +1554,20 @@
           "created": "2026-11-25"
         }
       ],
-      "comments": []
+      "comments": [
+        {
+          "id": "812fb2cd",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Later / optional (2026-11-25): the only per-home source of value, year built and owner-occupancy, but every county differs: one pilot city at most (Tempe: Maricopa County Assessor)."
+        }
+      ],
+      "levels": [
+        "building"
+      ],
+      "provides": [
+        "socio"
+      ]
     },
     {
       "id": "enviroatlas-dasymetric",
@@ -1325,7 +1576,7 @@
       "use": "2020 block counts spread onto 30 m pixels by land cover; residents near trees, or block groups cut by the processed area.",
       "scope": "People and buildings",
       "group": "Population and socioeconomics",
-      "use_status": "check",
+      "use_status": "off",
       "version": "v1.1",
       "coverage": "Conterminous US",
       "access": "Free",
@@ -1340,7 +1591,7 @@
         "status": "located"
       },
       "extra": {
-        "res": "30 m",
+        "res": "30 m pixel",
         "licence": "Public domain"
       },
       "checklist": [
@@ -1382,7 +1633,20 @@
           "author": "Claude",
           "at": "2026-11-25T08:30:00Z",
           "text": "Possibly redundant once blocks + buildings are in."
+        },
+        {
+          "id": "af6f7f8d",
+          "author": "Claude",
+          "at": "2026-11-25T11:45:00Z",
+          "text": "Not used (2026-11-25): spreads the same block counts over 30 m pixels; our block counts spread over actual residential buildings do this more precisely."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
       ]
     },
     {
@@ -1407,7 +1671,7 @@
         "status": "unavailable"
       },
       "extra": {
-        "res": "~30 m (1 arc-second)",
+        "res": "30 m pixel",
         "licence": "CC BY 4.0"
       },
       "checklist": [
@@ -1450,9 +1714,16 @@
           "at": "2026-11-25T08:30:00Z",
           "text": "Decided 2026-11-24 not to use: census counts are spread over cells with buildings, so tree-covered cells get fewer people by construction. Blocks + buildings do the same with finer, real inputs."
         }
+      ],
+      "levels": [
+        "block",
+        "building"
+      ],
+      "provides": [
+        "people"
       ]
     }
   ],
-  "revision": 0,
-  "saved_at": "2026-11-25T08:28:47Z"
+  "revision": 12,
+  "saved_at": "2026-11-25T11:45:09Z"
 }

@@ -86,3 +86,17 @@ tiles with the most of them, with the commands to get those tiles labelled by th
 It runs after `status.py` (the refresh window shows both commands). Standard library only.
 
 Clicking anywhere on the map shows the latitude / longitude of that spot, with a Copy button.
+
+## Study design and the density check (2026-12-07)
+
+`STUDY_DENSITY` at the top of `backend/app.py` decides which run counts:
+
+- `8` (now): main sample at 8 points per m² (`d8`), robustness run at 4 (`d4`), full density optional.
+  The cluster's density check (`density_map.py`, verdict from `src/city/sample.py`) puts each city in the
+  **main sample** (its `d8` run is required), **robustness only** (`d4` required) or **too sparse**
+  (nothing required). The To do tab has a "Density check" step before "Plan", and the Plan step adds
+  `--mosaic 8` when choosing the survey per tile reaches clearly more of the city.
+- `4`: the old setup (d4 main run, any finished run counts, no density check).
+
+The "GPU jobs on gpu_a100_short" box in To do switches the processing commands to that partition
+(30 min per job, smaller CHUNK, more jobs); the choice is remembered in the browser.

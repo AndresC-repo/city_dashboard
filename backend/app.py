@@ -29,9 +29,20 @@ CITIES_CSV = Path(os.environ.get("DASHBOARD_CITIES", ROOT / "cities.csv"))
 CONFIG = json.loads((ROOT / "config.json").read_text())
 CITY_FIELDS = ["name", "label", "state", "place", "lon", "lat", "density_est", "survey"]
 
-MAIN_DENSITY = 4          # every city: the comparable sample
-SECOND_DENSITY = 8        # optional robustness run, offered for every city
-CHUNK = 50                # tiles per cluster job
+# ---- study design (decided 2026-12-07) -------------------------------------------------------------
+# STUDY_DENSITY = 8: main sample at 8 points per m² (d8 runs); d4 is the robustness run, required only for
+#   cities whose density check says "robustness only"; full density is optional (within-city work).
+# STUDY_DENSITY = 4: the old setup: d4 is the main run for every city, d8 optional, no sample verdict.
+STUDY_DENSITY = 8
+MAIN_DENSITY = STUDY_DENSITY
+SECOND_DENSITY = 4 if STUDY_DENSITY == 8 else 8
+USE_VERDICT = STUDY_DENSITY == 8          # the density check decides main sample / robustness / too sparse
+CHUNK = 50                # tiles per cluster job on gpu_a100_il
+# gpu_a100_short (max 30 min per job): fewer tiles per job so a job finishes in time
+SHORT_PARTITION = "--partition=gpu_a100_short --time=00:30:00"
+SHORT_CHUNK = {"d4": 35, "d8": 35, "full": 18}
+SAMPLE_LABELS = {"main": "Main sample", "robustness": "Robustness only", "too_sparse": "Too sparse",
+                 "unknown": "Run the density check again", None: "Not checked"}
 
 app = FastAPI(title="City dashboard")
 
@@ -67,9 +78,47 @@ def synced_outlines() -> set[str]:
     return set(json.loads(p.read_text())) if p.exists() else set()
 
 
+def outline_name(name: str) -> str:
+    """Outline file a city uses: its own, or for a re-planned copy (helena_2022, x_mosaic) the base
+    city's outline when only that one was downloaded."""
+    have = synced_outlines()
+    if name in have:
+        return name
+    base = re.sub(r"_(\d{4}|mosaic|m\d+)$", "", name)
+    return base if base in have else name
+
+
 def read_status(name: str) -> dict | None:
     p = DATA / name / "status.json"
     return json.loads(p.read_text()) if p.exists() else None
+
+
+def read_density(name: str) -> dict | None:
+    """Density check of the city (cluster: density_map.py, copied by status.py), with the verdict
+    main sample / robustness only / too sparse computed on the cluster by src/city/sample.py."""
+    p = DATA / name / "density_summary.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def sample_of(name: str) -> str | None:
+    d = read_density(name)
+    return ((d or {}).get("verdict") or {}).get("sample")
+
+
+def required_run(name: str) -> str | None:
+    """The run that must be finished for the city to count as done."""
+    if not USE_VERDICT:
+        return None                                   # old setup: the first finished run counts
+    s = sample_of(name)
+    if s == "too_sparse":
+        return ""                                     # nothing required: the city is left out
+    return f"d{SECOND_DENSITY}" if s == "robustness" else f"d{MAIN_DENSITY}"
+
+
+def read_people(name: str) -> dict:
+    """Buildings, Census blocks and trees-around-homes state, from the cluster's people_status.py."""
+    p = DATA / name / "people.json"
+    return json.loads(p.read_text()) if p.exists() else {}
 
 
 def num(x: str):
@@ -87,11 +136,20 @@ FULL_TAG = "full"          # all points, no thinning: the best detection, for co
 
 
 def wanted_runs(density: float | None) -> list[tuple[str, int]]:
-    """Runs offered for every city: 4 points per m² (main run, comparable across cities), all points
-    (full density, best detection within a city) and 8 points per m². One complete run (processing +
-    result tables) is enough for a city to count as done; the other runs are optional (see build_steps).
-    Density 0 = no thinning."""
-    return [(f"d{MAIN_DENSITY}", MAIN_DENSITY), (FULL_TAG, 0), (f"d{SECOND_DENSITY}", SECOND_DENSITY)]
+    """Runs offered for every city: the main run (STUDY_DENSITY, comparable across cities), the second
+    density and all points (full density, best detection within a city). Which one is required comes from
+    required_run(); the others are optional (see build_steps). Density 0 = no thinning."""
+    return [(f"d{MAIN_DENSITY}", MAIN_DENSITY), (f"d{SECOND_DENSITY}", SECOND_DENSITY), (FULL_TAG, 0)]
+
+
+def run_role(tag: str) -> str:
+    if tag == f"d{MAIN_DENSITY}":
+        return "main run"
+    if tag == f"d{SECOND_DENSITY}":
+        return "robustness run" if USE_VERDICT else "optional"
+    if tag == FULL_TAG:
+        return "within-city run, optional"
+    return "test"
 
 
 def build_steps(city: dict, st: dict | None) -> list[dict]:
@@ -110,8 +168,13 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         steps.append(dict(key=key, title=title, state=state, detail=detail, where=where, command=command, why=why,
                           run=run, optional=False))
 
-    # 1 lidar available?
-    if plan:
+    # 1 lidar available? (the density check below answers it too, tile by tile)
+    dm0 = read_density(name) if USE_VERDICT else None
+    if dm0 and not plan:
+        add("lidar", "Check the lidar", "done",
+            f"{dm0.get('tiles_with_lidar')} of {dm0.get('tiles')} tiles have lidar (density check); "
+            f"best single survey {dm0.get('best_single_survey')}", "cluster", "")
+    elif plan:
         add("lidar", "Check the lidar", "done",
             f"Survey {plan['survey']}" + (f", about {density:g} points per m²" if density else ""), "cluster", "")
     elif city.get("density_est"):
@@ -138,20 +201,65 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         add("outline", "City outline", "todo", "Download the official city limits", "cluster", outline_cmd,
             "The outline decides which tiles are downloaded.")
 
+    # density check: local density of every survey per tile, and the sample verdict (before planning)
+    dm = read_density(name)
+    vd = (dm or {}).get("verdict") or {}
+    oname = outline_name(name)
+    has_outline_file = bool((st and st.get("outline")) or oname in synced_outlines())
+    if USE_VERDICT:
+        if dm:
+            add("density", "Density check", "warn" if vd.get("sample") in ("too_sparse", "unknown") else "done",
+                f"{SAMPLE_LABELS.get(vd.get('sample'), vd.get('sample'))}: {vd.get('text', '')}"
+                + (f"; median {dm['median_best_density']} points per m²" if dm.get("median_best_density") is not None else ""),
+                "cluster", "")
+        else:
+            add("density", "Density check", "todo",
+                f"Which share of the city reaches {MAIN_DENSITY} points per m²: decides main sample, robustness only or too sparse",
+                "cluster", (f"{cd}\nconda activate urban-trees\npython src/city/density_map.py --name {name} "
+                            f"--polygon data/cities/outlines/{oname}.geojson --target {MAIN_DENSITY}") if has_outline_file else "",
+                "Login node, internet, a few minutes. Reads only the surveys' index files, downloads no points. "
+                + ("Then status.py and refresh." if has_outline_file else "Needs the official city outline first."))
+
     # 3 plan
+    mosaic_flag = f" --mosaic {MAIN_DENSITY}" if vd.get("needs_mosaic") else ""
     if plan:
-        add("plan", "Plan the tiles", "done", f"{plan['n_tiles']} tiles of {plan['tile_m']:g} m = {plan['area_km2']:g} km²", "cluster", "")
+        detail = f"{plan['n_tiles']} tiles of {plan['tile_m']:g} m = {plan['area_km2']:g} km²"
+        if plan.get("mosaic_target"):
+            detail += f", survey chosen per tile (mosaic at {plan['mosaic_target']:g})"
+            add("plan", "Plan the tiles", "done", detail, "cluster", "")
+        elif mosaic_flag:
+            add("plan", "Plan the tiles", "warn",
+                detail + f". Planned with one survey: {dm['share_reaching_target_single']:.0%} of the tiles reach "
+                f"{MAIN_DENSITY}, with the best survey per tile {dm['share_reaching_target_per_tile']:.0%}. To use that, "
+                f"add the city again under a new name (e.g. {name}_mosaic) and plan it with --mosaic {MAIN_DENSITY}; "
+                f"do not re-plan this one (its tiles are downloaded).", "cluster", "")
+        else:
+            add("plan", "Plan the tiles", "done", detail, "cluster", "")
     else:
-        add("plan", "Plan the tiles", "todo", "Split the city into 500 m tiles and pick the survey", "cluster",
-            f"{cd}\nconda activate urban-trees\npython src/city/plan.py --name {name} --polygon data/cities/outlines/{name}.geojson")
+        add("plan", "Plan the tiles", "todo",
+            "Split the city into 500 m tiles and pick the survey" + (" per tile (mosaic)" if mosaic_flag else ""), "cluster",
+            f"{cd}\nconda activate urban-trees\npython src/city/plan.py --name {name} --polygon data/cities/outlines/{oname}.geojson{mosaic_flag}",
+            (f"--mosaic {MAIN_DENSITY}: the density check found that choosing the survey tile by tile reaches "
+             f"{dm['share_reaching_target_per_tile']:.0%} of the tiles at {MAIN_DENSITY} points per m², against "
+             f"{dm['share_reaching_target_single']:.0%} with the best single survey. " if mosaic_flag else "")
+            + ("Run the density check first: it decides whether the plan needs --mosaic." if USE_VERDICT and not dm else ""))
 
     # 4 download
-    got, planned = tiles["downloaded"] + tiles["empty"], tiles["planned"]
+    broken = tiles.get("broken") or 0               # cut-short downloads (laz_check.py on the cluster)
+    got, planned = tiles["downloaded"] - broken + tiles["empty"], tiles["planned"]
     fetch_cmd = (f"{cd}\nconda activate urban-trees\n"
                  f"nohup python src/city/fetch.py --city-dir {city_dir} --tiles all --workers 4 \\\n"
                  f"  --pdal {c['pdal']} > fetch_{name}.log 2>&1 &\n"
                  f"# progress:\ntail -2 fetch_{name}.log")
-    if plan and got >= planned:
+    if plan and broken:
+        ids = ", ".join(tiles.get("broken_ids") or [])
+        add("download", "Download the lidar", "partial",
+            f"{broken} downloaded tile{'s are' if broken > 1 else ' is'} broken (cut short, cannot be read)"
+            + (f": {ids}" if ids else ""), "cluster",
+            f"{cd}\nconda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n" + fetch_cmd.split("\n", 2)[2],
+            "laz_check.py --fix deletes the broken files; fetch.py then downloads only the missing tiles. "
+            "Afterwards process again (finished tiles are skipped).")
+    elif plan and got >= planned:
         add("download", "Download the lidar", "done",
             f"{tiles['downloaded']} tiles" + (f" ({tiles['empty']} empty)" if tiles["empty"] else ""), "cluster", "")
     else:
@@ -185,15 +293,46 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
             "cluster", naip_cmd if plan and tiles["downloaded"] else "",
             "Login node, needs internet. Picks the NAIP year closest to the lidar. Run the result tables again afterwards.")
 
+    # people: buildings (USA Structures) and Census blocks with residents per building
+    people = read_people(name)
+    # same outline file as the density check and the plan (helena_2022 uses helena's)
+    has_outline = bool((st and st.get("outline")) or oname in synced_outlines())
+    outline_arg = f"--outline data/cities/outlines/{oname}.geojson"
+    pb, pk = people.get("buildings"), people.get("blocks")
+    if pb:
+        n_in = pb.get("buildings_in_city")
+        add("buildings", "Buildings (USA Structures)", "done",
+            f"{pb['buildings']:,} buildings downloaded" + (f", {n_in:,} inside the city limits" if n_in is not None else "")
+            + (f" (FEMA data of {pb['source_data_last_edited']})" if pb.get("source_data_last_edited") else ""), "cluster", "")
+    else:
+        add("buildings", "Buildings (USA Structures)", "todo",
+            "Every building of at least 450 ft² with its use (residential, commercial…), height and floor area",
+            "cluster", f"{cd}\npython src/city/buildings.py --city {name} {outline_arg}" if has_outline else "",
+            "Login node, needs internet, a few minutes. Downloads from FEMA/ORNL's public map service, no key. "
+            + ("" if has_outline else "Needs the official city outline first."))
+    if pk and pk.get("residents_allocated_in_city") is not None:
+        add("blocks", "Census blocks and residents per building", "done",
+            f"{pk['residents_allocated_in_city']:,} of {pk['residents_in_city_census2020']:,} residents placed in buildings"
+            + (f" ({pk['of_which_to_non_residential_buildings_fallback']:,} in non-residential ones, e.g. student halls)"
+               if pk.get("of_which_to_non_residential_buildings_fallback") else ""), "cluster", "")
+    else:
+        add("blocks", "Census blocks and residents per building", "partial" if pk else "todo",
+            "Blocks are there; run again after the buildings to place the residents" if pk else
+            "2020 Census residents per block, spread over the block's residential buildings by floor area",
+            "cluster", (f"{cd}\npython src/city/blocks.py --city {name} --state {city['state']} {outline_arg}"
+                        if has_outline else ""),
+            "Login node, needs internet. Downloads the state's block file once (Arizona: 204 MB) into data/census/tiger2020/. "
+            "Run after the buildings step.")
+
     # 6.. per density: process, then tables
     n_jobs = max(math.ceil(planned / CHUNK), 1)
     for tag, dens in wanted_runs(density):
         r = runs.get(tag)
         if dens == 0:
-            label = "all points" + (f" (about {density:g} per m²)" if density else "") + " (full density, optional)"
+            label = "all points" + (f" (about {density:g} per m²)" if density else "") + f" ({run_role(tag)})"
         else:
-            label = f"{dens} points per m²" + (" (main run)" if dens == MAIN_DENSITY else " (optional)")
-        sparse = (dens > MAIN_DENSITY and density is not None and density < dens)
+            label = f"{dens} points per m² ({run_role(tag)})"
+        sparse = (dens > 0 and density is not None and density < dens)
         sparse_note = (f" This survey has only about {density:g} points per m²: at {dens} nothing is thinned, so this run "
                        f"uses all points." if sparse else "")
         done_tiles = (r["tiles_processed"] + r["tiles_skipped"]) if r else 0
@@ -201,14 +340,38 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         process_cmd = (f"{cd}\nsbatch --job-name={name}-{tag}-process --time=01:30:00 --array=0-{n_jobs - 1} "
                        f"--export=ALL,CITY={name},TARGET_DENSITY={dens},TAG={tag} hpc/city_process.slurm\n"
                        f"# watch the queue (full job names):\nsqueue --me -o \"%.18i %.32j %.2t %.10M %R\"")
+        sc = SHORT_CHUNK.get(tag, 30)
+        n_short = max(math.ceil(planned / sc), 1)
+        short_why = (f"{n_short} GPU jobs of up to {sc} tiles on gpu_a100_short (at most 30 min each). A job that runs "
+                     f"out of time leaves its finished tiles; submit the same command again for the rest.")
+        short_cmd = (f"{cd}\nsbatch --job-name={name}-{tag}-process {SHORT_PARTITION} "
+                     f"--array=0-{n_short - 1} "
+                     f"--export=ALL,CITY={name},TARGET_DENSITY={dens},TAG={tag},CHUNK={sc} hpc/city_process.slurm\n"
+                     f"# jobs that run out of time: submit the same command again (finished tiles are skipped)\n"
+                     f"squeue --me -o \"%.18i %.32j %.2t %.10M %R\"")
         ready = bool(plan) and tiles["downloaded"] > 0
         # runs processed before 2026-11-16 have no canopy maps (needed for canopy cover per neighbourhood)
         no_canopy = bool(r and r.get("canopy_maps") is not None and r["canopy_maps"] < r["tiles_processed"])
-        if no_canopy and ready:
+        failed = (r or {}).get("tiles_failed") or 0
+        if failed and ready:
+            ids = ", ".join((r or {}).get("tiles_failed_ids") or [])
+            add(f"process_{tag}", f"Process at {label}", "partial",
+                f"{failed} tile{'s' if failed > 1 else ''} could not be processed" + (f": {ids}" if ids else "")
+                + " (the job log has the error; usually a broken download)", "cluster",
+                f"{cd}\nconda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n"
+                f"# if it deleted tiles: download them again (the Download step shows the command), then\n"
+                + process_cmd.split("\n", 1)[1],
+                "Processing again picks up only the tiles without results. If laz_check finds nothing, look at "
+                "the error in stats/<tile>.failed on the cluster.", run=tag)
+            steps[-1]["command_short"] = short_cmd
+            steps[-1]["why_short"] = short_why
+        elif no_canopy and ready:
             add(f"process_{tag}", f"Process at {label}", "partial",
                 f"{r['tiles_processed'] - r['canopy_maps']} of {r['tiles_processed']} tiles were processed before the canopy map existed: process again",
                 "cluster", process_cmd.replace(f"TAG={tag} ", f"TAG={tag},REDO=1 "),
                 "REDO=1 processes the tiles again and replaces their results. Needed once, for canopy cover per neighbourhood.", run=tag)
+            steps[-1]["command_short"] = short_cmd.replace(f"TAG={tag},", f"TAG={tag},REDO=1,")
+            steps[-1]["why_short"] = short_why + " REDO=1 processes the tiles again and replaces their results."
         elif r and tiles["downloaded"] and done_tiles >= tiles["downloaded"] and got >= planned:
             add(f"process_{tag}", f"Process at {label}", "done", f"{r['tiles_processed']} tiles processed", "cluster", "", run=tag)
         else:
@@ -217,8 +380,11 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
                 "cluster", process_cmd if ready else "",
                 f"{n_jobs} GPU job{'s' if n_jobs > 1 else ''} of up to {CHUNK} tiles. Finished tiles are skipped, so it is safe to submit again."
                 + sparse_note
-                + (" All points, no thinning: the best detection, for comparisons within the city. Cities have "
-                   "different densities, so compare cities with the 4 points per m² run." if dens == 0 else ""), run=tag)
+                + (f" All points, no thinning: the best detection, for comparisons within the city. Cities have "
+                   f"different densities, so compare cities with the {MAIN_DENSITY} points per m² run." if dens == 0 else ""), run=tag)
+            if ready:
+                steps[-1]["command_short"] = short_cmd
+                steps[-1]["why_short"] = short_why + sparse_note
 
         has_def = bool(r and (r.get("summary") or {}).get("tree_definition"))
         has_canopy = bool(r and r.get("neighbourhoods_has_canopy", True))
@@ -250,25 +416,50 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
             add(f"tables_{tag}", f"Result tables, {label.split(' (')[0]}", "partial" if some else "todo", detail,
                 "cluster", tables_cmd if (r and census) else "", "Needs the processing and the census data.", run=tag)
 
-    # One complete run is enough: the run that counts is the first finished one (main run first),
-    # else the main run. The steps of every other run are optional: shown with their state and
-    # command, but not needed for "done", not in the step count and never "Next".
+        # trees around homes (per building, then block / block group / city), needs the tables and the blocks
+        ex = (people.get("exposure") or {}).get(tag)
+        short = label.split(" (")[0]
+        if ex and tables_ok:
+            ic = ex.get("inside_city") or {}
+            cs = ic.get("canopy_share_50")
+            add(f"homes_{tag}", f"Trees around homes, {short}", "done",
+                f"{ic.get('buildings', 0):,} homes, {ic.get('residents', 0):,.0f} residents"
+                + (f"; canopy within 50 m: {cs:.1%} on average (resident-weighted)" if cs is not None else ""),
+                "cluster", "", run=tag)
+        else:
+            ready_h = tables_ok and bool(pk and pk.get("residents_allocated_in_city") is not None)
+            add(f"homes_{tag}", f"Trees around homes, {short}", "partial" if ex else "todo",
+                "Out of date: the result tables are newer, run again" if ex else
+                "Canopy, trees and crown volume within 0, 25, 50 and 100 m of every home, then per block, block group and city",
+                "cluster", (f"{cd}\nconda activate pdal\n"
+                            f"python src/city/building_exposure.py --city-dir {city_dir} --tag {tag} | tail -25") if ready_h else "",
+                "Needs this run's result tables and the residents per building. Login node, a few minutes.", run=tag)
+
+    # The run that counts: from the density check (main sample -> d8, robustness only -> d4, too sparse ->
+    # none), or in the old setup (STUDY_DENSITY = 4) the first finished run, main run first. The steps of
+    # every other run are optional: shown with their state and command, but not needed for "done", not in
+    # the step count and never "Next".
     def finished(tag):
         rs = [s for s in steps if s["run"] == tag]
         return bool(rs) and all(s["state"] in ("done", "warn") for s in rs)
     tags = [t for t, _ in wanted_runs(density)]
-    counting = next((t for t in tags if finished(t)), tags[0])
+    counting = required_run(name)
+    if counting is None:
+        counting = next((t for t in tags if finished(t)), tags[0])
     for s in steps:
         s["optional"] = s["run"] is not None and s["run"] != counting
 
-    # which step is next: the first unfinished required one that has a command
-    nxt = next((s for s in steps if s["state"] in ("todo", "partial") and s["command"] and not s["optional"]), None)
+    # which step is next: the first unfinished required one that has a command (none for a too-sparse city)
+    nxt = None if counting == "" else next(
+        (s for s in steps if s["state"] in ("todo", "partial") and s["command"] and not s["optional"]), None)
     for s in steps:
         s["next"] = s is nxt
     return steps
 
 
 def overall(city: dict, st: dict | None, steps: list[dict]) -> str:
+    if USE_VERDICT and sample_of(city["name"]) == "too_sparse":
+        return "too_sparse"
     if st is None:
         return "no_lidar" if (city.get("density_est") is None and city.get("survey") == "none") else "not_started"
     return "done" if all(s["state"] in ("done", "warn") for s in steps if not s.get("optional")) else "in_progress"
@@ -278,8 +469,14 @@ def city_payload(city: dict, with_steps: bool = True) -> dict:
     st = read_status(city["name"])
     steps = build_steps(city, st)
     measured = next((r["density_measured"] for r in (st or {}).get("runs", {}).values() if r.get("density_measured")), None)
-    main = (st or {}).get("runs", {}).get(f"d{MAIN_DENSITY}") or {}
+    req = required_run(city["name"])
+    main = (st or {}).get("runs", {}).get(req or f"d{MAIN_DENSITY}") or {}
+    dm = read_density(city["name"])
+    vd = (dm or {}).get("verdict") or {}
     out = dict(city, status=overall(city, st, steps), density_measured=measured,
+               sample=vd.get("sample") if USE_VERDICT else None,
+               sample_label=SAMPLE_LABELS.get(vd.get("sample")) if USE_VERDICT else None,
+               required_run=req,
                steps_done=sum(s["state"] in ("done", "warn") for s in steps if not s["optional"]),
                steps_total=sum(not s["optional"] for s in steps),
                next_step=next((s["title"] for s in steps if s["next"]), None),
@@ -289,7 +486,22 @@ def city_payload(city: dict, with_steps: bool = True) -> dict:
     if with_steps:
         out["steps"] = steps
         out["plan"] = (st or {}).get("plan")
+        if dm and USE_VERDICT:
+            out["density_check"] = dict(
+                verdict=vd, target=dm.get("target"), tiles=dm.get("tiles"), tiles_with_lidar=dm.get("tiles_with_lidar"),
+                share_single=dm.get("share_reaching_target_single"), share_per_tile=dm.get("share_reaching_target_per_tile"),
+                share_4=dm.get("share_reaching_4_per_tile"), median=dm.get("median_best_density"),
+                best_single_survey=dm.get("best_single_survey"),
+                surveys=[x for x in dm.get("surveys", []) if x.get("tiles_chosen")],
+                map=(f"/api/city/{city['name']}/densitymap?v={int((DATA / city['name'] / 'density_map.png').stat().st_mtime)}"
+                     if (DATA / city["name"] / "density_map.png").exists() else None))
     return out
+
+
+def study() -> dict:
+    """What the frontend needs to label runs and explain which run counts."""
+    return dict(main=f"d{MAIN_DENSITY}", second=f"d{SECOND_DENSITY}", full=FULL_TAG, use_verdict=USE_VERDICT,
+                main_density=MAIN_DENSITY, second_density=SECOND_DENSITY)
 
 
 # ----------------------------------------------------------------------------- API
@@ -301,7 +513,7 @@ def api_cities():
         if c["name"] in dens:
             c.update(dens[c["name"]])
     return dict(cities=[city_payload(c, with_steps=False) for c in cities], refresh=refresh_commands(),
-                data_found=DATA.exists())
+                data_found=DATA.exists(), study=study())
 
 
 def find_city(name: str) -> dict:
@@ -389,10 +601,229 @@ def run_layers(name: str, run: str) -> dict | None:
     info = json.loads(f.read_text())
     out = {}
     for key, l in info.get("layers", {}).items():
-        if key == "ndvi" or l.get("run") == run:
+        if (key == "ndvi" or l.get("run") == run) and (f.parent / l["file"]).exists():
             kind = "ndvi" if key == "ndvi" else "compare" if key.endswith("_compare") else "canopy"
             out[kind] = dict(label=l["label"], url=f"/api/city/{name}/layer/{l['file']}?v={int((f.parent / l['file']).stat().st_mtime)}")
     return dict(bounds=info["bounds"], cell_m=info.get("cell_m"), green_ndvi=info.get("green_ndvi"), items=out) if out else None
+
+
+# ----------------------------------------------------------------------------- map buttons (NDVI, trees, buildings)
+MAX_TREES = 40000          # trees sent for one view; more than that: "zoom in"
+MAX_BUILDINGS = 15000
+_MAP_CACHE: dict = {}
+
+
+def _cached(path: Path, loader):
+    """Parsed file kept in memory until the file changes (one entry per file and loader)."""
+    key = (path, getattr(loader, "__qualname__", repr(loader)))
+    m = path.stat().st_mtime
+    hit = _MAP_CACHE.get(key)
+    if hit and hit[0] == m:
+        return hit[1]
+    val = loader(path)
+    _MAP_CACHE[key] = (m, val)
+    return val
+
+
+def _load_trees(path: Path) -> list[tuple]:
+    with open(path, newline="") as f:
+        return [(float(r["lat"]), float(r["lon"]), float(r["d"] or 0), float(r["h"] or 0)) for r in csv.DictReader(f)]
+
+
+def _load_buildings(path: Path) -> list[tuple]:
+    out = []
+    for f in json.loads(path.read_text(encoding="utf-8"))["features"]:
+        xs, ys = [], []
+
+        def walk(c):
+            if isinstance(c[0], (int, float)):
+                xs.append(c[0]); ys.append(c[1])
+            else:
+                for k in c:
+                    walk(k)
+        walk(f["geometry"]["coordinates"])
+        out.append((min(xs), min(ys), max(xs), max(ys), f))
+    return out
+
+
+@app.get("/api/city/{name}/maplayers")
+def api_maplayers(name: str):
+    """What the map buttons can show for this city: the NDVI picture, buildings, trees per run."""
+    find_city(name)
+    ndvi = None
+    f = DATA / name / "layers" / "layers.json"
+    if f.exists():
+        info = json.loads(f.read_text())
+        l = info.get("layers", {}).get("ndvi")
+        if l and (f.parent / l["file"]).exists():
+            ndvi = dict(url=f"/api/city/{name}/layer/{l['file']}?v={int((f.parent / l['file']).stat().st_mtime)}",
+                        bounds=info["bounds"], cell_m=info.get("cell_m"), green_ndvi=info.get("green_ndvi"))
+    return dict(ndvi=ndvi, buildings=(DATA / name / "map" / "buildings.geojson").exists(),
+                tree_runs=sorted(p.parent.name for p in (DATA / name).glob("*/trees_map.csv")))
+
+
+@app.get("/api/city/{name}/trees")
+def api_trees(name: str, run: str, w: float, s: float, e: float, n: float):
+    find_city(name)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", run):
+        raise HTTPException(400, "bad run name")
+    p = DATA / name / run / "trees_map.csv"
+    if not p.exists():
+        raise HTTPException(404, "no trees for this run")
+    rows = [t for t in _cached(p, _load_trees) if s <= t[0] <= n and w <= t[1] <= e]
+    return dict(count=len(rows), too_many=len(rows) > MAX_TREES, trees=[] if len(rows) > MAX_TREES else rows)
+
+
+@app.get("/api/city/{name}/buildings")
+def api_buildings(name: str, w: float, s: float, e: float, n: float):
+    find_city(name)
+    p = DATA / name / "map" / "buildings.geojson"
+    if not p.exists():
+        raise HTTPException(404, "no buildings for this city")
+    feats = [b[4] for b in _cached(p, _load_buildings) if b[2] >= w and b[0] <= e and b[3] >= s and b[1] <= n]
+    many = len(feats) > MAX_BUILDINGS
+    return dict(count=len(feats), too_many=many, features=[] if many else feats)
+
+
+# ----------------------------------------------------------------------------- one building: trees within a radius
+SEL_MAX_R = 1000
+
+
+def _load_trees_full(path: Path) -> list[tuple]:
+    with open(path, newline="") as f:
+        return [(float(r["lat"]), float(r["lon"]), r) for r in csv.DictReader(f)]
+
+
+def _csv_by(path: Path, key: str) -> dict:
+    with open(path, newline="", encoding="utf-8") as f:
+        return {r[key]: r for r in csv.DictReader(f)}
+
+
+def _building_index(path: Path) -> dict:
+    return {str(b[4]["properties"].get("id")): b[4] for b in _cached(path, _load_buildings)}
+
+
+def _metres(lat0: float, lon0: float, lat: float, lon: float) -> float:
+    dx = (lon - lon0) * 111320.0 * math.cos(math.radians(lat0))
+    dy = (lat - lat0) * 110540.0
+    return math.hypot(dx, dy)
+
+
+def _circle(lat0: float, lon0: float, r: float, n: int = 72) -> list:
+    k = 111320.0 * math.cos(math.radians(lat0))
+    pts = [[round(lon0 + r * math.cos(2 * math.pi * i / n) / k, 7), round(lat0 + r * math.sin(2 * math.pi * i / n) / 110540.0, 7)]
+           for i in range(n)]
+    return [pts + [pts[0]]]
+
+
+def selection(name: str, building: str, r: float, run: str | None) -> dict:
+    """Everything about one building and the trees within r metres of its centre."""
+    bp = DATA / name / "map" / "buildings.geojson"
+    if not bp.exists():
+        raise HTTPException(404, "no buildings for this city")
+    feat = _cached(bp, _building_index).get(str(building))
+    if feat is None:
+        raise HTTPException(404, "building not found (run map_points.py again if the map file is old)")
+    p = feat["properties"]
+    lat0, lon0 = p.get("y"), p.get("x")
+    if lat0 is None or lon0 is None:
+        b = next(b for b in _cached(bp, _load_buildings) if b[4] is feat)
+        lon0, lat0 = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    r = max(1.0, min(float(r), SEL_MAX_R))
+    bld = {"building_id": p.get("id"), "building_use": p.get("u"), "building_type": p.get("t"),
+           "building_address": p.get("a"), "building_zip": p.get("zip"), "building_lat": lat0, "building_lon": lon0,
+           "building_height_m": p.get("h"), "building_footprint_m2": p.get("sq"), "building_floors_est": p.get("fl"),
+           "building_floor_area_m2": p.get("fa"), "building_residents_est": p.get("r"),
+           "building_residents_fallback": p.get("fb", 0), "building_pop_median_fema": p.get("pm")}
+    block, bg = {}, {}
+    if p.get("b"):
+        kp = DATA / name / "map" / "blocks.csv"
+        if kp.exists():
+            k = _cached(kp, lambda q: _csv_by(q, "GEOID20")).get(p["b"]) or {}
+            block = {"block_geoid": p["b"], "block_residents_2020": k.get("POP20"), "block_housing_units_2020": k.get("HOUSING20"),
+                     "block_land_m2": k.get("ALAND20")}
+        else:
+            block = {"block_geoid": p["b"]}
+        if run and re.fullmatch(r"[A-Za-z0-9_.-]+", run):
+            np_ = DATA / name / run / "neighbourhoods.csv"
+            if np_.exists():
+                row = _cached(np_, lambda q: _csv_by(q, "GEOID")).get(p["b"][:12])
+                if row:
+                    bg = {"bg_" + k2: v for k2, v in row.items()}
+        bg.setdefault("bg_GEOID", p["b"][:12])
+    trees, have_trees = [], False
+    if run and re.fullmatch(r"[A-Za-z0-9_.-]+", run):
+        tp = DATA / name / run / "trees_map.csv"
+        have_trees = tp.exists()
+        if tp.exists():
+            dlat = r / 110540.0
+            dlon = r / (111320.0 * math.cos(math.radians(lat0)))
+            for lat, lon, row in _cached(tp, _load_trees_full):
+                if abs(lat - lat0) <= dlat and abs(lon - lon0) <= dlon:
+                    d = _metres(lat0, lon0, lat, lon)
+                    if d <= r:
+                        trees.append((d, row))
+    trees.sort(key=lambda t: t[0])
+    f = lambda row, k: float(row.get(k) or 0)
+    hs = sorted(f(t[1], "h") for t in trees)
+    summary = {"radius_m": r, "run": run or "", "trees_available": have_trees, "trees": len(trees),
+               "crown_area_m2_sum": round(sum(f(t[1], "crown_area_m2") for t in trees), 1),
+               "crown_volume_m3_sum": round(sum(f(t[1], "crown_volume_m3") for t in trees), 1),
+               "height_m_mean": round(sum(hs) / len(hs), 2) if hs else None,
+               "height_m_median": hs[len(hs) // 2] if hs else None,
+               "circle_area_m2": round(math.pi * r * r, 1)}
+    summary["crown_area_share_of_circle"] = round(summary["crown_area_m2_sum"] / summary["circle_area_m2"], 4)
+    return dict(city=name, building=bld, block=block, block_group=bg, summary=summary, feature=feat,
+                center=[lat0, lon0], trees=trees)
+
+
+@app.get("/api/city/{name}/selection")
+def api_selection(name: str, building: str, r: float = 50, run: str = ""):
+    find_city(name)
+    s = selection(name, building, r, run or None)
+    s["trees"] = [[float(t["lat"]), float(t["lon"]), float(t.get("d") or 0), float(t.get("h") or 0), round(d, 1)]
+                  for d, t in s["trees"]]
+    return s
+
+
+@app.get("/api/city/{name}/selection.{fmt}")
+def api_selection_file(name: str, fmt: str, building: str, r: float = 50, run: str = ""):
+    """The selection as a file: CSV (one row per tree, building and census columns repeated) or GeoJSON
+    (the building, the circle and the trees)."""
+    find_city(name)
+    if fmt not in ("csv", "geojson"):
+        raise HTTPException(400, "csv or geojson")
+    s = selection(name, building, r, run or None)
+    common = {"city": name, "run": s["summary"]["run"], "radius_m": s["summary"]["radius_m"],
+              **s["building"], **s["block"], **s["block_group"]}
+    fname = f"{name}_building{s['building']['building_id']}_r{int(s['summary']['radius_m'])}m{('_' + run) if run else ''}.{fmt}"
+    headers = {"Content-Disposition": f'attachment; filename="{fname}"'}
+    tree_cols = []
+    for _, t in s["trees"]:
+        for k in t:
+            if k not in tree_cols and k != "city":
+                tree_cols.append(k)
+    rename = {"lat": "tree_lat", "lon": "tree_lon", "d": "crown_diameter_m_map", "h": "tree_height_m"}
+    if fmt == "csv":
+        import io
+        buf = io.StringIO()
+        cols = ["distance_m"] + [rename.get(c, c) for c in tree_cols] + list(common)
+        w = csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for d, t in s["trees"]:
+            w.writerow({"distance_m": round(d, 2), **{rename.get(k, k): v for k, v in t.items() if k != "city"}, **common})
+        if not s["trees"]:
+            w.writerow(common)                      # keep the building and census values even without trees
+        return Response(buf.getvalue(), media_type="text/csv", headers=headers)
+    feats = [
+        {"type": "Feature", "properties": {"kind": "building", **common}, "geometry": s["feature"]["geometry"]},
+        {"type": "Feature", "properties": {"kind": "selection", **s["summary"], "building_id": s["building"]["building_id"]},
+         "geometry": {"type": "Polygon", "coordinates": _circle(s["center"][0], s["center"][1], s["summary"]["radius_m"])}},
+    ] + [{"type": "Feature", "properties": {"kind": "tree", "distance_m": round(d, 2),
+                                             **{rename.get(k, k): v for k, v in t.items() if k != "city"}, "building_id": s["building"]["building_id"]},
+          "geometry": {"type": "Point", "coordinates": [float(t["lon"]), float(t["lat"])]}} for d, t in s["trees"]]
+    return Response(json.dumps({"type": "FeatureCollection", "features": feats}), media_type="application/geo+json",
+                    headers=headers)
 
 
 @app.get("/api/city/{name}/layer/{file}")
@@ -401,6 +832,16 @@ def api_layer(name: str, file: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.png", file):
         raise HTTPException(400, "bad file name")
     p = DATA / name / "layers" / file
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/png")
+
+
+@app.get("/api/city/{name}/densitymap")
+def api_densitymap(name: str):
+    """map.png of the density check: best density per tile and the survey chosen per tile."""
+    find_city(name)
+    p = DATA / name / "density_map.png"
     if not p.exists():
         raise HTTPException(404)
     return FileResponse(p, media_type="image/png")
@@ -449,7 +890,7 @@ def refresh_commands() -> dict:
     if m:
         local = f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
     return dict(
-        cluster=f"cd {c['repo']}\npython src/city/status.py\npython src/city/problems.py",
+        cluster=f"cd {c['repo']}\npython src/city/status.py\npython src/city/problems.py\npython src/city/people_status.py\npython src/city/map_points.py",
         pc=f"mkdir -p {local}\nrsync -av --delete \\\n  {c['user']}@{c['host']}:{c['data']}/cities/_dashboard/ \\\n  {local}/")
 
 
