@@ -146,7 +146,7 @@
         <button class="link" @click="closeCity">← All cities</button>
         <h2>{{ city.label }} <span class="muted">{{ city.state }}</span>
           <span class="chip" :class="'st-' + city.status"><span class="dot" :class="'st-' + city.status"></span>{{ statusLabel(city.status) }}</span></h2>
-        <p class="muted" v-if="city.plan">{{ city.plan.area_km2 }} km² · {{ city.plan.n_tiles }} tiles · survey {{ city.plan.survey }}<template v-if="city.plan.mosaic_target"> (and others, chosen per tile)</template><template v-if="densityText"> · {{ densityText }}</template></p>
+        <p class="muted" v-if="city.plan"><template v-if="city.lidar_when">{{ city.lidar_when }}, </template>{{ city.plan.area_km2 }} km² · {{ city.plan.n_tiles }} tiles · survey {{ city.plan.survey }}<template v-if="city.plan.mosaic_target"> (and others, chosen per tile)</template><template v-if="densityText"> · {{ densityText }}</template></p>
         <div class="density-box" v-if="study.use_verdict">
           <template v-if="city.density_check">
             <div><span class="sample" :class="'sm-' + city.sample" :title="sampleInfo[city.sample] && sampleInfo[city.sample].title">{{ city.sample_label }}</span>&nbsp;
@@ -206,6 +206,35 @@
                 <option v-for="r in visibleRuns" :key="r" :value="r">{{ runLabel(r) }}</option></select></label>
               <label class="check" v-if="testRuns.length"><input type="checkbox" v-model="showTests"> show test runs ({{ testRuns.length }})</label>
             </div>
+            <!-- Explore a tile: lat/lon -> tile, raw lidar and the model's labels for the labelling tool -->
+            <details class="checks explore">
+              <summary>Explore a tile <span class="muted small">raw lidar and the model's segmentation at a spot, for the labelling tool</span></summary>
+              <div class="explore-form">
+                <input v-model="explore.text" @keyup.enter="findTile" placeholder="lat, lon  e.g. 30.310165, -97.738525">
+                <select v-model="explore.run" title="Settings of the segmentation: the points per m² of this run">
+                  <option v-for="r in studyRuns" :key="r" :value="r">{{ runLabel(r) }}</option></select>
+                <button class="btn small" @click="findTile">Find the tile</button>
+                <button class="btn small" :class="{ active: explore.picking }" @click="explore.picking = !explore.picking"
+                        title="Then click the spot on the map">{{ explore.picking ? 'Click the map…' : 'Pick on the map' }}</button>
+                <button class="btn small" v-if="explore.result" @click="clearExplore">Clear</button>
+              </div>
+              <p class="error small" v-if="explore.error">{{ explore.error }}</p>
+              <p class="notice small" v-if="explore.result && !explore.result.found">{{ explore.result.note }}</p>
+              <template v-if="exploreCmd">
+                <p class="small">Tile <b><code>{{ explore.result.tile_id }}</code></b> (dashed square on the map), segmented at
+                  {{ explore.result.density ? explore.result.density + ' points per m²' : 'all points' }} like the {{ runLabel(explore.result.run) }}.</p>
+                <div class="cmd"><div class="cmd-head"><span>1. on the cluster login node</span>
+                  <button class="btn small" @click="copy(exploreCmd.cluster, 'ex1')">{{ copied === 'ex1' ? 'Copied' : 'Copy' }}</button></div>
+                  <pre>{{ exploreCmd.cluster }}</pre></div>
+                <div class="cmd"><div class="cmd-head"><span>2. when the job is done (squeue shows nothing), in WSL on this PC</span>
+                  <button class="btn small" @click="copy(exploreCmd.pc, 'ex2')">{{ copied === 'ex2' ? 'Copied' : 'Copy' }}</button></div>
+                  <pre>{{ exploreCmd.pc }}</pre></div>
+                <p class="muted small">Open both files in the labelling tool: <code>{{ explore.result.tile_id }}_raw.laz</code> has every point with the
+                  survey's own classes; <code>…_labelled.laz</code> has the points the model saw, with its trees (labels from 201 on).
+                  The thinning is random, so a few points differ from the original run. The job's output goes to
+                  <code>runs/{{ explore.result.tag }}</code>, apart from the study runs. The GPU queue follows the “gpu_a100_short” box in To do.</p>
+              </template>
+            </details>
             <div v-if="!results || !results.summary" class="empty">This run has no result tables yet. See “To do”.</div>
             <template v-else>
               <div class="tiles">
@@ -235,40 +264,6 @@
               </details>
               <p class="muted small" v-else>No automatic checks for this run yet: run its result tables again.</p>
 
-              <!-- Problem trees: left out of the totals by the pipeline; shown so they can be checked by eye -->
-              <details class="checks problems" v-if="problems" :open="problems.available && problems.counts.tall > 0">
-                <summary>Problem trees:
-                  <template v-if="problems.available"><b>{{ fmt(problems.counts.tall) }}</b> taller than 70 m ·
-                    <b>{{ fmt(problems.counts.structure) }}</b> on a structure</template>
-                  <span v-else class="muted">no list for this run yet</span></summary>
-                <p class="muted small" v-if="!problems.available">On the cluster, after <code>status.py</code>:
-                  <code>python src/city/problems.py --city {{ city.name }}</code>, then refresh. (The refresh window shows both commands.)</p>
-                <template v-else>
-                  <p class="muted small">Not counted as trees. Usually roof clutter on tall buildings, but each one may also be a model error:
-                    zoom in, then look at the worst tiles in the labelling tool.</p>
-                  <div class="controls">
-                    <label class="check"><input type="checkbox" v-model="showProb.tall"> <span class="pdot tall"></span> taller than 70 m</label>
-                    <label class="check"><input type="checkbox" v-model="showProb.structure"> <span class="pdot structure"></span> on a structure</label>
-                  </div>
-                  <table class="ptiles" v-if="problems.tiles.length">
-                    <thead><tr><th></th><th>Tile</th><th>&gt; 70 m</th><th>On structure</th><th></th></tr></thead>
-                    <tbody><tr v-for="t in problems.tiles" :key="t.tile">
-                      <td><input type="checkbox" :checked="pickTiles.includes(t.tile)" @change="toggleTile(t.tile)" title="Include in the commands below"></td>
-                      <td><code>{{ t.tile }}</code></td><td>{{ t.tall || '' }}</td><td>{{ t.structure || '' }}</td>
-                      <td><button class="btn small" @click="zoomTile(t)">Show</button></td></tr></tbody>
-                  </table>
-                  <template v-if="tileCommands">
-                    <p class="small">Get the ticked tiles labelled by the model, to open them in the labelling tool:</p>
-                    <div class="cmd"><div class="cmd-head"><span>1. on the cluster login node (downloads the tiles again if they were cleaned up)</span>
-                      <button class="btn small" @click="copy(tileCommands.cluster, 'pt1')">{{ copied === 'pt1' ? 'Copied' : 'Copy' }}</button></div>
-                      <pre>{{ tileCommands.cluster }}</pre></div>
-                    <div class="cmd"><div class="cmd-head"><span>2. when the job is done, in WSL on this PC</span>
-                      <button class="btn small" @click="copy(tileCommands.pc, 'pt2')">{{ copied === 'pt2' ? 'Copied' : 'Copy' }}</button></div>
-                      <pre>{{ tileCommands.pc }}</pre></div>
-                    <p class="muted small">The files carry the model's labels (trees from 201 on); load them in the labelling tool and open a patch.</p>
-                  </template>
-                </template>
-              </details>
 
               <div v-if="!results.rows.length" class="empty">No neighbourhood table for this run yet. See “To do”.</div>
               <template v-else>

@@ -12,7 +12,10 @@ import json
 import math
 import os
 import re
+import threading
 from pathlib import Path
+
+import numpy as np
 
 import urllib.error
 import urllib.request
@@ -486,6 +489,7 @@ def city_payload(city: dict, with_steps: bool = True) -> dict:
     if with_steps:
         out["steps"] = steps
         out["plan"] = (st or {}).get("plan")
+        out["lidar_when"] = lidar_when(st)
         if dm and USE_VERDICT:
             out["density_check"] = dict(
                 verdict=vd, target=dm.get("target"), tiles=dm.get("tiles"), tiles_with_lidar=dm.get("tiles_with_lidar"),
@@ -496,6 +500,35 @@ def city_payload(city: dict, with_steps: bool = True) -> dict:
                 map=(f"/api/city/{city['name']}/densitymap?v={int((DATA / city['name'] / 'density_map.png').stat().st_mtime)}"
                      if (DATA / city["name"] / "density_map.png").exists() else None))
     return out
+
+
+def lidar_when(st: dict | None) -> str | None:
+    """When the city's lidar was flown, for the summary line: "flown 13–27 Jul 2022", "year 2017",
+    "years 2017–2021" (survey chosen per tile). status.py fills st["lidar"]; older status files: the
+    year in the survey name (as src/city/plan.py survey_year)."""
+    if not st:
+        return None
+    L = st.get("lidar") or {}
+    d = L.get("dates")
+    if d and len(d) == 2 and d[0] and d[1]:
+        from datetime import date
+        a, b = date.fromisoformat(d[0][:10]), date.fromisoformat(d[1][:10])
+        if a == b:
+            return f"flown {a.day} {a:%b %Y}"
+        if (a.year, a.month) == (b.year, b.month):
+            return f"flown {a.day}–{b.day} {b:%b %Y}"
+        return f"flown {a.day} {a:%b}{' ' + str(a.year) if a.year != b.year else ''} – {b.day} {b:%b %Y}"
+    ys = L.get("years") or []
+    if len(ys) > 1:
+        return f"years {min(ys)}–{max(ys)}"
+    if L.get("year") or ys:
+        return f"year {L.get('year') or ys[0]}"
+    name = ((st.get("plan") or {}).get("survey")) or ""
+    m = re.search(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", name) or re.search(r"_[A-Z](\d\d)$", name)
+    if not m:
+        return None
+    y = m.group(1)
+    return f"year {y if len(y) == 4 else '20' + y}"
 
 
 def study() -> dict:
@@ -549,48 +582,80 @@ def api_results(name: str, run: str):
     return dict(summary=summary, rows=rows, shapes=shapes, checks=checks, layers=run_layers(name, run))
 
 
-@app.get("/api/city/{name}/problems")
-def api_problems(name: str, run: str, top: int = 15):
-    """Trees the pipeline leaves out of the totals, with their position (cluster script
-    src/city/problems.py -> problems.csv): objects taller than 70 m and trees on a structure.
-    Also the tiles with the most of them and the commands to get such a tile labelled by the
-    model (SAVE_LAS=1) for the labelling tool."""
-    find_city(name)
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", run):
-        raise HTTPException(400, "bad run")
-    d = DATA / name / run
-    f = d / "problems.csv"
-    if not f.exists():
-        return {"available": False}
-    trees = []
-    with open(f, newline="") as fh:
-        for r in csv.DictReader(fh):
-            lat, lon = num(r.get("lat", "")), num(r.get("lon", ""))
-            if lat is None or lon is None:
-                continue
-            trees.append({"reason": r["reason"], "lat": lat, "lon": lon, "height_m": num(r.get("height_m", "")),
-                          "crown_area_m2": num(r.get("crown_area_m2", "")), "tile": r.get("tile_id", "")})
-    tiles = {}
-    for t in trees:
-        if not t["tile"]:
-            continue
-        e = tiles.setdefault(t["tile"], {"tile": t["tile"], "tall": 0, "structure": 0, "lat": 0.0, "lon": 0.0, "n": 0})
-        e[t["reason"]] += 1
-        e["lat"] += t["lat"]; e["lon"] += t["lon"]; e["n"] += 1
-    for e in tiles.values():
-        e["lat"] /= e["n"]; e["lon"] /= e["n"]
-    # tall objects first (rare and always worth a look), then most trees on structures
-    ranked = sorted(tiles.values(), key=lambda e: (-e["tall"], -e["structure"]))[:top]
+# ----------------------------------------------------------------------------- explore a tile
+# Given a latitude / longitude: which tile of the city's plan holds it, and the commands to get that tile's raw
+# lidar and the model's labels for it (same settings as a run) to open both in the labelling tool.
+EXPLORE_FOLDER = CONFIG.get("look_folder_wsl", "/mnt/c/Users/andre/Documents/urban-tree-detection/data/look")
+MODEL_RUN = "models/instance_checkpoints/inst_d5_full_offset_only_run"          # as in hpc/city_process.slurm
+SEMANTIC_RUN = "models/finetune_checkpoints/d5_final_run"
 
-    summary = json.loads((d / "summary.json").read_text()) if (d / "summary.json").exists() else {}
-    dens = summary.get("target_density")
-    dens = int(dens) if isinstance(dens, (int, float)) and float(dens).is_integer() else (dens or 0)
+
+def _merc(lat: float, lon: float) -> tuple[float, float]:
+    return lon * 20037508.342789244 / 180.0, math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)) * 6378137.0
+
+
+def _lonlat(x: float, y: float) -> tuple[float, float]:
+    return x * 180.0 / 20037508.342789244, math.degrees(2 * math.atan(math.exp(y / 6378137.0)) - math.pi / 2)
+
+
+def _load_tile_boxes(path: Path) -> list[tuple]:
+    with open(path, newline="") as f:
+        return [(i, r["tile_id"], float(r["merc_x0"]), float(r["merc_y0"]), float(r["merc_x1"]), float(r["merc_y1"]))
+                for i, r in enumerate(csv.DictReader(f))]
+
+
+@app.get("/api/city/{name}/tile_at")
+def api_tile_at(name: str, lat: float, lon: float, run: str = ""):
+    find_city(name)
+    if run and not re.fullmatch(r"[A-Za-z0-9_.-]+", run):
+        raise HTTPException(400, "bad run")
     c = CONFIG["cluster"]
-    return {"available": True, "trees": trees,
-            "counts": {"tall": sum(t["reason"] == "tall" for t in trees),
-                       "structure": sum(t["reason"] == "structure" for t in trees)},
-            "tiles": ranked, "density": dens,
-            "repo": c["repo"], "data": c["data"], "pdal": c.get("pdal", "pdal"), "login": f"{c['user']}@{c['host']}"}
+    tp = DATA / name / "tiles.csv"
+    if not tp.exists():
+        return dict(found=None, note="This city's tile list is not on the PC yet: on the cluster run status.py "
+                                     "(after git pull), then refresh.")
+    plan = json.loads((DATA / name / "plan.json").read_text()) if (DATA / name / "plan.json").exists() else {}
+    buf = float(plan.get("buffer_m") or 0)
+    x, y = _merc(lat, lon)
+    k = 1.0 / math.cos(math.radians(lat))          # Mercator metres per ground metre
+    hits = [t for t in _cached(tp, _load_tile_boxes) if t[2] <= x <= t[4] and t[3] <= y <= t[5]]
+    if not hits:
+        return dict(found=False, note="This spot is outside the city's planned tiles.")
+    # boxes overlap by the buffer: take the tile whose centre is nearest
+    pos, tid, x0, y0, x1, y1 = min(hits, key=lambda t: ((t[2] + t[4]) / 2 - x) ** 2 + ((t[3] + t[5]) / 2 - y) ** 2)
+    b = buf * k
+    (w, s_), (e, n) = _lonlat(x0 + b, y0 + b), _lonlat(x1 - b, y1 - b)
+    # the run's settings: points per m² from its summary, else from the name (d8 -> 8, full -> all points)
+    dens = None
+    sp = DATA / name / run / "summary.json" if run else None
+    if sp and sp.exists():
+        dens = json.loads(sp.read_text()).get("target_density")
+    if dens is None:
+        m = re.fullmatch(r"d(\d+)", run or "")
+        dens = int(m.group(1)) if m else 0
+    dens = int(dens) if float(dens).is_integer() else dens
+    tag = f"explore_{run or 'full'}"
+    login = f"{c['user']}@{c['host']}"
+    cluster = (f"cd {c['repo']}\n"
+               f"# the raw lidar of the tile (downloaded again only if it was cleaned up)\n"
+               f"conda activate pdal\n"
+               f"python src/city/fetch.py --city-dir data/cities/{name} --tiles {pos} --pdal {c.get('pdal', 'pdal')}\n"
+               f"conda deactivate\n"
+               f"# the model's labels for this tile at {dens or 'all'} points per m², like the {run or 'full'} run (a few minutes)\n"
+               f"sbatch --job-name={name}-explore-tile{tid} --partition={{partition}} --gres=gpu:1 --cpus-per-task=4 --mem=24G \\\n"
+               f"  --time={{time}} --output=../../logs/explore_tile_%j.out \\\n"
+               f"  --wrap=\"module purge; module load devel/cuda/11.8 compiler/gnu/11; \\\n"
+               f"  source \\$(ws_find urban_trees)/miniconda3/etc/profile.d/conda.sh; conda activate urban-trees; \\\n"
+               f"  python src/city/process.py --city-dir data/cities/{name} --run {MODEL_RUN} --semantic-run {SEMANTIC_RUN} \\\n"
+               f"  --tiles {pos} --target-density {dens} --tag {tag} --save-las --redo\"\n"
+               f"squeue --me -o \"%.18i %.32j %.2t %.10M %R\"")
+    d = f"{EXPLORE_FOLDER.rstrip('/')}/{name}"
+    pc = (f"mkdir -p {d}\n"
+          f"rsync -av {login}:{c['data']}/cities/{name}/tiles/{tid}.laz {d}/{tid}_raw.laz\n"
+          f"rsync -av {login}:{c['data']}/cities/{name}/runs/{tag}/labelled/{tid}.laz {d}/{tid}_{run or 'full'}_labelled.laz")
+    return dict(found=True, tile_id=tid, position=pos, run=run, density=dens, tag=tag,
+                bounds=[[s_, w], [n, e]], cluster=cluster, pc=pc,
+                files=dict(raw=f"{d}/{tid}_raw.laz", labelled=f"{d}/{tid}_{run or 'full'}_labelled.laz"))
 
 
 def run_layers(name: str, run: str) -> dict | None:
@@ -625,9 +690,104 @@ def _cached(path: Path, loader):
     return val
 
 
-def _load_trees(path: Path) -> list[tuple]:
-    with open(path, newline="") as f:
-        return [(float(r["lat"]), float(r["lon"]), float(r["d"] or 0), float(r["h"] or 0)) for r in csv.DictReader(f)]
+# ---- tree index: trees_map.csv can hold millions of trees (Austin: 4 million, 490 MB). Parsing it into Python
+# objects took minutes and gigabytes, so the map showed nothing. Instead, one pass over the file keeps only
+# lat, lon, diameter, height and where each row starts, as numpy arrays (Austin: about 100 MB), saved in
+# data/_cache so it is built once per file. Map views filter the arrays; a building's selection reads the full
+# rows of the few trees near it straight from the CSV.
+CACHE = ROOT / "data" / "_cache"
+_TREE_INDEX: dict = {}          # csv path -> (mtime, arrays)
+_TREE_BUILDING: set = set()     # csv paths being indexed right now
+_TREE_LOCK = threading.Lock()
+
+
+def _tree_index_file(path: Path) -> Path:
+    return CACHE / path.parent.parent.name / path.parent.name / "trees_index.npz"
+
+
+def _build_tree_index(path: Path) -> None:
+    try:
+        mtime = path.stat().st_mtime
+        lat, lon, dia, hgt, off = [], [], [], [], []
+        with open(path, "rb") as f:
+            header = f.readline()
+            if header.split(b",")[:4] != [b"lat", b"lon", b"d", b"h"]:
+                raise ValueError(f"{path}: expected the columns lat,lon,d,h first")
+            pos = len(header)
+            for line in f:
+                a = line.split(b",", 4)
+                if len(a) >= 4 and a[0] and a[1]:
+                    lat.append(float(a[0])); lon.append(float(a[1]))
+                    dia.append(float(a[2] or 0)); hgt.append(float(a[3] or 0)); off.append(pos)
+                pos += len(line)
+        idx = dict(lat=np.array(lat), lon=np.array(lon), d=np.array(dia, np.float32), h=np.array(hgt, np.float32),
+                   off=np.array(off, np.int64), mtime=np.array(mtime), header=np.array(header.decode("utf-8").strip()))
+        out = _tree_index_file(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.stem + ".tmp.npz")
+        np.savez(tmp, **idx)
+        tmp.replace(out)
+        with _TREE_LOCK:
+            _TREE_INDEX[path] = (mtime, idx)
+    except Exception as e:                       # leave a trace in the server log, the map shows "preparing"
+        print(f"tree index for {path} failed: {e}", flush=True)
+    finally:
+        with _TREE_LOCK:
+            _TREE_BUILDING.discard(path)
+
+
+def tree_index(path: Path) -> dict | None:
+    """The index of a trees_map.csv, or None while it is being built (started here if needed)."""
+    mtime = path.stat().st_mtime
+    with _TREE_LOCK:
+        hit = _TREE_INDEX.get(path)
+        if hit and hit[0] == mtime:
+            return hit[1]
+        if path in _TREE_BUILDING:
+            return None
+    f = _tree_index_file(path)
+    if f.exists():
+        try:
+            z = np.load(f)
+            if float(z["mtime"]) == mtime:
+                idx = {k: z[k] for k in z.files}
+                with _TREE_LOCK:
+                    _TREE_INDEX[path] = (mtime, idx)
+                return idx
+        except Exception:
+            pass
+    with _TREE_LOCK:
+        if path not in _TREE_BUILDING:
+            _TREE_BUILDING.add(path)
+            threading.Thread(target=_build_tree_index, args=(path,), daemon=True).start()
+    return None
+
+
+def tree_rows(path: Path, idx: dict, which: np.ndarray) -> list[dict]:
+    """Full CSV rows of the trees at positions `which` of the index."""
+    cols = str(idx["header"]).split(",")
+    out = []
+    with open(path, "rb") as f:
+        for o in idx["off"][which]:
+            f.seek(int(o))
+            vals = next(csv.reader([f.readline().decode("utf-8")]))
+            out.append(dict(zip(cols, vals)))
+    return out
+
+
+@app.on_event("startup")
+def _index_trees_in_background():
+    """Build missing tree indexes one after another, so the map is ready when a city is opened."""
+    def work():
+        for p in sorted(DATA.glob("*/*/trees_map.csv"), key=lambda q: q.stat().st_size):
+            if tree_index(p) is None:
+                while True:
+                    with _TREE_LOCK:
+                        if p not in _TREE_BUILDING:
+                            break
+                    threading.Event().wait(1)
+    if DATA.exists():
+        threading.Thread(target=work, daemon=True).start()
 
 
 def _load_buildings(path: Path) -> list[tuple]:
@@ -670,8 +830,16 @@ def api_trees(name: str, run: str, w: float, s: float, e: float, n: float):
     p = DATA / name / run / "trees_map.csv"
     if not p.exists():
         raise HTTPException(404, "no trees for this run")
-    rows = [t for t in _cached(p, _load_trees) if s <= t[0] <= n and w <= t[1] <= e]
-    return dict(count=len(rows), too_many=len(rows) > MAX_TREES, trees=[] if len(rows) > MAX_TREES else rows)
+    idx = tree_index(p)
+    if idx is None:
+        return dict(preparing=True, count=0, too_many=False, trees=[])
+    m = (idx["lat"] >= s) & (idx["lat"] <= n) & (idx["lon"] >= w) & (idx["lon"] <= e)
+    count = int(m.sum())
+    if count > MAX_TREES:
+        return dict(count=count, too_many=True, trees=[])
+    rows = np.column_stack([idx["lat"][m].round(6), idx["lon"][m].round(6),
+                            idx["d"][m].astype(float).round(1), idx["h"][m].astype(float).round(1)])
+    return dict(count=count, too_many=False, trees=rows.tolist())
 
 
 @app.get("/api/city/{name}/buildings")
@@ -687,11 +855,6 @@ def api_buildings(name: str, w: float, s: float, e: float, n: float):
 
 # ----------------------------------------------------------------------------- one building: trees within a radius
 SEL_MAX_R = 1000
-
-
-def _load_trees_full(path: Path) -> list[tuple]:
-    with open(path, newline="") as f:
-        return [(float(r["lat"]), float(r["lon"]), r) for r in csv.DictReader(f)]
 
 
 def _csv_by(path: Path, key: str) -> dict:
@@ -751,22 +914,24 @@ def selection(name: str, building: str, r: float, run: str | None) -> dict:
                 if row:
                     bg = {"bg_" + k2: v for k2, v in row.items()}
         bg.setdefault("bg_GEOID", p["b"][:12])
-    trees, have_trees = [], False
+    trees, have_trees, preparing = [], False, False
     if run and re.fullmatch(r"[A-Za-z0-9_.-]+", run):
         tp = DATA / name / run / "trees_map.csv"
         have_trees = tp.exists()
-        if tp.exists():
+        idx = tree_index(tp) if have_trees else None
+        preparing = have_trees and idx is None
+        if idx is not None:
             dlat = r / 110540.0
             dlon = r / (111320.0 * math.cos(math.radians(lat0)))
-            for lat, lon, row in _cached(tp, _load_trees_full):
-                if abs(lat - lat0) <= dlat and abs(lon - lon0) <= dlon:
-                    d = _metres(lat0, lon0, lat, lon)
-                    if d <= r:
-                        trees.append((d, row))
+            near = np.nonzero((np.abs(idx["lat"] - lat0) <= dlat) & (np.abs(idx["lon"] - lon0) <= dlon))[0]
+            for row in tree_rows(tp, idx, near):
+                d = _metres(lat0, lon0, float(row["lat"]), float(row["lon"]))
+                if d <= r:
+                    trees.append((d, row))
     trees.sort(key=lambda t: t[0])
     f = lambda row, k: float(row.get(k) or 0)
     hs = sorted(f(t[1], "h") for t in trees)
-    summary = {"radius_m": r, "run": run or "", "trees_available": have_trees, "trees": len(trees),
+    summary = {"radius_m": r, "run": run or "", "trees_available": have_trees, "trees_preparing": preparing, "trees": len(trees),
                "crown_area_m2_sum": round(sum(f(t[1], "crown_area_m2") for t in trees), 1),
                "crown_volume_m3_sum": round(sum(f(t[1], "crown_volume_m3") for t in trees), 1),
                "height_m_mean": round(sum(hs) / len(hs), 2) if hs else None,
@@ -890,7 +1055,7 @@ def refresh_commands() -> dict:
     if m:
         local = f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
     return dict(
-        cluster=f"cd {c['repo']}\npython src/city/status.py\npython src/city/problems.py\npython src/city/people_status.py\npython src/city/map_points.py",
+        cluster=f"cd {c['repo']}\npython src/city/status.py\npython src/city/people_status.py\npython src/city/map_points.py",
         pc=f"mkdir -p {local}\nrsync -av --delete \\\n  {c['user']}@{c['host']}:{c['data']}/cities/_dashboard/ \\\n  {local}/")
 
 

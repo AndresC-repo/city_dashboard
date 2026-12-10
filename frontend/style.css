@@ -144,13 +144,6 @@ summary { cursor: pointer; color: var(--accent); }
 .line { width: 22px; height: 0; display: inline-block; border-top: 2.5px solid #0b0b0b; }
 .line.dashed { border-top: 1.5px dashed #52514e; }
 
-/* problem trees (taller than 70 m, on a structure) */
-.pdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid #fff; box-shadow: 0 0 0 1px #0002; vertical-align: -1px; }
-.pdot.tall { background: #b00020; }
-.pdot.structure { background: #e8710a; }
-.ptiles { border-collapse: collapse; font-size: 12.5px; margin: 6px 0 10px; }
-.ptiles th, .ptiles td { padding: 3px 10px 3px 0; text-align: left; }
-.ptiles th { color: var(--text-secondary, #666); font-weight: 500; }
 /* lat/lon popup on map click */
 .latlon-pop { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .latlon-pop code { font: 12.5px ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -205,3 +198,10 @@ summary { cursor: pointer; color: var(--accent); }
 .density-box > div { margin: 2px 0; }
 .density-map { display: block; width: 100%; margin-top: 6px; border: 1px solid #e3e1da; border-radius: 4px; }
 .gpu-toggle { margin: 4px 0 8px; }
+
+/* Explore a tile */
+.explore-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.explore-form input { flex: 1 1 220px; padding: 4px 8px; font: inherit; border: 1px solid #ccc; border-radius: 4px; }
+.explore-form select { padding: 3px 4px; font: inherit; }
+.btn.active { background: #0b0b0b; color: #fff; }
+.tile-label { font-weight: 600; }

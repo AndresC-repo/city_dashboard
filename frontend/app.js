@@ -36,7 +36,7 @@ const VARS = {
 const TREE_VARS = ['canopy_cover', 'canopy_m2_per_resident', 'green_cover', 'green_not_canopy_cover', 'trees_per_km2', 'crown_volume_m3_per_km2', 'median_height_m', 'trees_per_resident', 'crown_volume_m3_per_resident'];
 const PLACE_VARS = ['median_household_income', 'renter_share', 'residents_per_km2', 'median_year_built', 'median_home_value', 'share_white_non_hispanic'];
 
-let map, markerLayer, shapeLayer, outlineLayer, limitsLayer, addMarker, pictureLayer, problemLayer, problemRenderer;
+let map, markerLayer, shapeLayer, outlineLayer, limitsLayer, addMarker, pictureLayer, exploreLayer;
 let treeLayer, buildingLayer, treeRenderer, buildingRenderer, viewTimer, selLayer, selRenderer, selTimer, selTreeLayer;
 // building colours by use (FEMA occupancy class)
 const USE_COLORS = { Residential: '#4f7cac', Commercial: '#c0504d', Industrial: '#8064a2', Education: '#e8902e',
@@ -78,8 +78,8 @@ Vue.createApp({
     hover: null, open: {}, copied: null, showRefresh: false, showTests: false, hasLimits: false,
     adding: false, newCity: { label: '', state: '', place: '', lon: null, lat: null }, error: '',
     W: 500, H: 320, M: { l: 58, r: 30, t: 12, b: 44 },
-    // trees the pipeline leaves out (taller than 70 m, on a structure): /api/city/{name}/problems
-    problems: null, showProb: { tall: true, structure: true }, pickTiles: [],
+    // Explore a tile: lat/lon -> the tile, and the commands to get its raw lidar and the model's labels
+    explore: { text: '', run: '', result: null, error: '', picking: false },
     view: 'cities', datasetsLoaded: false,   // top tabs: Cities (map) | Datasets (registry, loaded on first visit)
     latlonOn: false,            // map button: clicks show the lat/lon of the spot (off = clicks as before)
     study: { main: 'd8', second: 'd4', full: 'full', use_verdict: true, main_density: 8, second_density: 4 },
@@ -87,26 +87,11 @@ Vue.createApp({
     showDensityMap: false,
   }),
   computed: {
-    // commands to get the picked problem tiles labelled by the model (SAVE_LAS=1) for the labelling tool
-    tileCommands() {
-      const P = this.problems;
-      if (!P || !P.available || !this.pickTiles.length || !this.city) return null;
-      const name = this.city.name, tag = 'look_' + this.run;
-      const idx = this.pickTiles.map(t => parseInt(t, 10)).join(',');
-      const label = (this.city.label || name).replace(/[^A-Za-z0-9]/g, '');
-      return {
-        // one ordinary job for exactly these tiles (an array job would need the tile number as task id,
-        // which can exceed the cluster's array limit); same environment and models as hpc/city_process.slurm
-        cluster: `cd ${P.repo}\nconda activate pdal\npython src/city/fetch.py --city-dir data/cities/${name} --tiles ${idx} --pdal ${P.pdal}\n` +
-                 `conda deactivate\nsbatch --job-name="${label} problem-tile check" --partition=${this.gpuShort ? 'gpu_a100_short' : 'gpu_a100_il'} --gres=gpu:1 \\\n` +
-                 `  --cpus-per-task=4 --mem=24G --time=${this.gpuShort ? '00:30:00' : '00:45:00'} --output=../../logs/problem_tiles_%j.out \\\n` +
-                 `  --wrap="module purge; module load devel/cuda/11.8 compiler/gnu/11; \\\n` +
-                 `  source \\$(ws_find urban_trees)/miniconda3/etc/profile.d/conda.sh; conda activate urban-trees; \\\n` +
-                 `  python src/city/process.py --city-dir data/cities/${name} \\\n` +
-                 `  --run models/instance_checkpoints/inst_d5_full_offset_only_run --semantic-run models/finetune_checkpoints/d5_final_run \\\n` +
-                 `  --tiles ${idx} --target-density ${P.density} --tag ${tag} --save-las"`,
-        pc: `mkdir -p problem_tiles/${name}\nrsync -av ${this.pickTiles.map(t => `--include='${t}.laz'`).join(' ')} --exclude='*' \\\n  ${P.login}:${P.data}/cities/${name}/runs/${tag}/labelled/ problem_tiles/${name}/`,
-      };
+    exploreCmd() {
+      const R = this.explore.result;
+      if (!R || !R.found) return null;
+      return { cluster: R.cluster.replace('{partition}', this.gpuShort ? 'gpu_a100_short' : 'gpu_a100_il')
+                                  .replace('{time}', this.gpuShort ? '00:30:00' : '00:45:00'), pc: R.pc };
     },
     statusList: () => STATUS,
     treeVars() { return TREE_VARS.filter(v => this.hasVar(v)); },
@@ -217,14 +202,13 @@ Vue.createApp({
     },
   },
   watch: {
-    showProb: { deep: true, handler() { this.drawProblems(); } },
     mapVar() { if (this.xVar === this.yVar && this.placeVars.length) this.xVar = this.placeVars[0]; this.drawShapes(false); }, wholeOnly() { this.drawShapes(false); },
     'show.ndvi'() { this.drawPicture(); this.drawShapes(false); },
     'show.trees'() { this.drawTrees(); },
     'show.buildings'() { this.drawBuildings(); },
     run() { if (this.show.trees) this.drawTrees(); if (this.selId) this.loadSelection(); },
     selR() { clearTimeout(selTimer); selTimer = setTimeout(() => this.loadSelection(), 150); },
-    tab() { this.drawShapes(true); this.drawProblems(); },
+    tab() { this.drawShapes(true); },
     hover() { this.highlightShape(); },
   },
   methods: {
@@ -289,6 +273,7 @@ Vue.createApp({
       this.open = {}; this.results = null; this.hover = null;
       this.showTests = false;
       this.showDensityMap = false;
+      this.clearExplore();
       const R = this.city.runs, S = this.study, req = this.city.required_run;
       this.run = (req && R.includes(req)) ? req : R.includes(S.main) ? S.main : R.includes(S.second) ? S.second : R[0] || null;
       this.tab = this.city.status === 'done' ? 'results' : 'todo';
@@ -307,35 +292,8 @@ Vue.createApp({
       else if (!this.hasVar(this.mapVar)) this.mapVar = 'trees_per_km2';
       if (!this.hasVar(this.xVar) && this.placeVars.length) this.xVar = this.placeVars[0];
       this.drawShapes(true);
-      await this.loadProblems();
+      if (!this.studyRuns.includes(this.explore.run)) this.explore.run = this.studyRuns.includes(this.run) ? this.run : (this.studyRuns[0] || this.run);
     },
-    async loadProblems() {
-      this.problems = null; this.pickTiles = [];
-      try { this.problems = await (await fetch(`/api/city/${this.city.name}/problems?run=${this.run}`)).json(); }
-      catch { this.problems = { available: false }; }
-      if (this.problems.available) this.pickTiles = this.problems.tiles.slice(0, 5).map(t => t.tile);
-      this.drawProblems();
-    },
-    drawProblems() {
-      if (problemLayer) { problemLayer.remove(); problemLayer = null; }
-      const P = this.problems;
-      if (!this.city || this.tab !== 'results' || !P || !P.available) return;
-      problemLayer = L.layerGroup();
-      const style = { tall: { color: '#b00020', radius: 6 }, structure: { color: '#e8710a', radius: 4 } };
-      for (const t of P.trees) {
-        if (!this.showProb[t.reason]) continue;
-        const s = style[t.reason];
-        L.circleMarker([t.lat, t.lon], { renderer: problemRenderer, pane: 'vectors', radius: s.radius, color: '#fff', weight: 1,
-                                         fillColor: s.color, fillOpacity: 0.95 })
-          .bindTooltip(`<b>${t.reason === 'tall' ? 'Taller than 70 m' : 'On a structure'}</b><br>Height ${isNum(t.height_m) ? t.height_m.toFixed(1) + ' m' : '–'}` +
-                       `${isNum(t.crown_area_m2) ? ' · crown ' + Math.round(t.crown_area_m2) + ' m²' : ''}<br>Tile ${t.tile || '–'}<br>${t.lat.toFixed(6)}, ${t.lon.toFixed(6)}`)
-          .addTo(problemLayer);
-      }
-      problemLayer.addTo(map);
-      this.restack();
-    },
-    zoomTile(t) { map.setView([t.lat, t.lon], 17); },
-    toggleTile(id) { const i = this.pickTiles.indexOf(id); if (i >= 0) this.pickTiles.splice(i, 1); else this.pickTiles.push(id); },
     closeCity() {
       this.clearSelection();
       this.city = null; this.results = null; this.layerInfo = null; this.mapNote = '';
@@ -346,8 +304,7 @@ Vue.createApp({
       if (pictureLayer) { pictureLayer.remove(); pictureLayer = null; }
       if (outlineLayer) { outlineLayer.remove(); outlineLayer = null; }
       if (limitsLayer) { limitsLayer.remove(); limitsLayer = null; }
-      if (problemLayer) { problemLayer.remove(); problemLayer = null; }
-      this.problems = null;
+      this.clearExplore();
       markerLayer.addTo(map); map.setView([38.5, -96.5], 4);
     },
     async reload() {
@@ -445,6 +402,10 @@ Vue.createApp({
       const d = await (await fetch(`/api/city/${this.city.name}/trees?run=${this.treeRun}&${this.viewBox()}`)).json();
       if (!this.show.trees) return;
       if (treeLayer) { treeLayer.remove(); treeLayer = null; }
+      if (d.preparing) {      // first use of this run's tree file: the server is indexing it (once, up to a minute for big cities)
+        this._treeNote = 'Preparing the trees of this run (first time only, up to a minute for big cities)…'; this.setNote();
+        clearTimeout(this._treeRetry); this._treeRetry = setTimeout(() => this.drawTrees(), 3000); return;
+      }
       if (d.too_many) { this._treeNote = `${d.count.toLocaleString()} trees here: zoom in to see them`; this.setNote(); return; }
       treeLayer = L.layerGroup();
       for (const [lat, lon, dia, h] of d.trees)
@@ -458,8 +419,8 @@ Vue.createApp({
       this.setNote();
     },
     isNum,
-    restack() {        // drawing order on the shared canvas: buildings < trees < problem trees < selected trees
-      for (const g of [treeLayer, problemLayer, selTreeLayer]) if (g) g.eachLayer(l => l.bringToFront && l.bringToFront());
+    restack() {        // drawing order on the shared canvas: buildings < trees < selected trees
+      for (const g of [treeLayer, selTreeLayer]) if (g) g.eachLayer(l => l.bringToFront && l.bringToFront());
     },
     selectBuilding(id) {
       if (id == null) { this.mapNote = 'This map file has no building ids: run map_points.py again'; return; }
@@ -474,6 +435,10 @@ Vue.createApp({
       if (!r.ok) { this.mapNote = 'Could not load this building'; return; }
       this.sel = await r.json();
       this.drawSelection();
+      if (this.sel.summary && this.sel.summary.trees_preparing) {   // tree file still being indexed: ask again shortly
+        this.mapNote = 'Preparing the trees of this run (first time only)…';
+        clearTimeout(this._selRetry); this._selRetry = setTimeout(() => this.loadSelection(), 3000);
+      } else if (this.mapNote.startsWith('Preparing the trees')) this.setNote();
     },
     clearSelection() {
       this.sel = null; this.selId = null;
@@ -495,6 +460,30 @@ Vue.createApp({
       selLayer.addTo(map);
       this.restack();
     },
+    // ---- Explore a tile
+    async findTile() {
+      const E = this.explore; E.error = ''; E.result = null;
+      const m = /(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)/.exec(E.text || '');
+      if (!m) { E.error = 'Type the latitude and longitude, e.g. 30.310165, -97.738525'; return; }
+      const lat = +m[1], lon = +m[2];
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { E.error = 'Latitude first, then longitude'; return; }
+      if (!E.run) E.run = this.studyRuns.includes(this.run) ? this.run : (this.studyRuns[0] || this.run || '');
+      const r = await fetch(`/api/city/${this.city.name}/tile_at?lat=${lat}&lon=${lon}&run=${E.run || ''}`);
+      if (!r.ok) { E.error = 'Could not look up the tile'; return; }
+      E.result = await r.json();
+      if (exploreLayer) { exploreLayer.remove(); exploreLayer = null; }
+      exploreLayer = L.layerGroup().addTo(map);
+      L.circleMarker([lat, lon], { radius: 6, color: '#0b0b0b', weight: 2, fillColor: '#fab219', fillOpacity: 1, interactive: false }).addTo(exploreLayer);
+      if (E.result.found) {
+        L.rectangle(E.result.bounds, { color: '#0b0b0b', weight: 2, dashArray: '6 4', fill: false, interactive: false })
+          .bindTooltip(`Tile ${E.result.tile_id}`, { permanent: true, direction: 'top', className: 'tile-label' }).addTo(exploreLayer);
+        map.fitBounds(E.result.bounds, { padding: [40, 40] });
+      } else map.setView([lat, lon], Math.max(map.getZoom(), 15));
+    },
+    clearExplore() {
+      if (exploreLayer) { exploreLayer.remove(); exploreLayer = null; }
+      this.explore = { text: '', run: this.explore.run, result: null, error: '', picking: false };
+    },
     async drawBuildings() {
       if (buildingLayer) { buildingLayer.remove(); buildingLayer = null; }
       this._bldNote = '';
@@ -508,7 +497,7 @@ Vue.createApp({
         style: f => { const c = USE_COLORS[f.properties.u] || USE_COLORS.Other;
                       return { color: c, weight: 0.8, fillColor: c, fillOpacity: 0.45 }; },
         onEachFeature: (f, layer) => layer.on('click', e => {
-          if (this.latlonOn || this.adding) return;          // the lat/lon button keeps priority
+          if (this.latlonOn || this.adding || this.explore.picking) return;   // these map modes keep priority
           L.DomEvent.stopPropagation(e);
           this.selectBuilding(f.properties.id);
         }).bindTooltip(() => {
@@ -553,11 +542,9 @@ Vue.createApp({
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }).addTo(map);
     markerLayer = L.layerGroup().addTo(map);
-    // problem trees above the block groups and pictures
-    map.createPane('problems').style.zIndex = 450;
     map.createPane('buildings').style.zIndex = 420;
     map.createPane('trees').style.zIndex = 440;
-    // buildings, trees, problem trees and the selected trees share ONE canvas: separate canvases stack and the top
+    // buildings, trees and the selected trees share ONE canvas: separate canvases stack and the top
     // one swallows the clicks meant for the ones below. restack() keeps the drawing order.
     map.createPane('vectors').style.zIndex = 430;
     buildingRenderer = treeRenderer = L.canvas({ pane: 'vectors' });
@@ -567,8 +554,13 @@ Vue.createApp({
       clearTimeout(viewTimer);
       viewTimer = setTimeout(() => { if (this.show.trees) this.drawTrees(); if (this.show.buildings) this.drawBuildings(); }, 250);
     });
-    problemRenderer = buildingRenderer;
     map.on('click', e => {
+      if (this.explore.picking) {                // "Pick on the map" in Explore a tile
+        this.explore.text = `${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}`;
+        this.explore.picking = false;
+        this.findTile();
+        return;
+      }
       if (!this.adding) {
         if (!this.latlonOn) return;             // lat/lon button off: map clicks do nothing extra
         // lat/lon button on: latitude / longitude of the clicked spot, with a copy button
