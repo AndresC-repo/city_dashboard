@@ -158,7 +158,6 @@ def run_role(tag: str) -> str:
 def build_steps(city: dict, st: dict | None) -> list[dict]:
     c = CONFIG["cluster"]
     name = city["name"]
-    cd = f"cd {c['repo']}"
     city_dir = f"data/cities/{name}"
     plan = st["plan"] if st else None
     tiles = st["tiles"] if st else dict(planned=0, downloaded=0, empty=0)
@@ -185,11 +184,11 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
             f"Survey {city.get('survey') or '?'}, about {city['density_est']:g} points per m² (estimate)", "cluster", "")
     else:
         add("lidar", "Check the lidar", "todo", "Is there public lidar for this city, and how dense?", "cluster",
-            f"{cd}\npython src/city/survey_density.py --point {name} {city['lon']} {city['lat']}",
+            f"python src/city/survey_density.py --point {name} {city['lon']} {city['lat']}",
             "Lists the public surveys covering the city centre. No survey means the city cannot be processed.")
 
     # 2 outline
-    outline_cmd = (f"{cd}\nconda activate pdal\n"
+    outline_cmd = (f"conda activate pdal\n"
                    f"python src/city/city_limits.py --name {name} --place \"{city.get('place') or city['label']}\" --state {city['state']}")
     if (st and st.get("outline")) or (not plan and name in synced_outlines()):
         add("outline", "City outline", "done", "Official city limits", "cluster", "")
@@ -218,7 +217,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         else:
             add("density", "Density check", "todo",
                 f"Which share of the city reaches {MAIN_DENSITY} points per m²: decides main sample, robustness only or too sparse",
-                "cluster", (f"{cd}\nconda activate urban-trees\npython src/city/density_map.py --name {name} "
+                "cluster", (f"conda activate urban-trees\npython src/city/density_map.py --name {name} "
                             f"--polygon data/cities/outlines/{oname}.geojson --target {MAIN_DENSITY}") if has_outline_file else "",
                 "Login node, internet, a few minutes. Reads only the surveys' index files, downloads no points. "
                 + ("Then status.py and refresh." if has_outline_file else "Needs the official city outline first."))
@@ -241,7 +240,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
     else:
         add("plan", "Plan the tiles", "todo",
             "Split the city into 500 m tiles and pick the survey" + (" per tile (mosaic)" if mosaic_flag else ""), "cluster",
-            f"{cd}\nconda activate urban-trees\npython src/city/plan.py --name {name} --polygon data/cities/outlines/{oname}.geojson{mosaic_flag}",
+            f"conda activate urban-trees\npython src/city/plan.py --name {name} --polygon data/cities/outlines/{oname}.geojson{mosaic_flag}",
             (f"--mosaic {MAIN_DENSITY}: the density check found that choosing the survey tile by tile reaches "
              f"{dm['share_reaching_target_per_tile']:.0%} of the tiles at {MAIN_DENSITY} points per m², against "
              f"{dm['share_reaching_target_single']:.0%} with the best single survey. " if mosaic_flag else "")
@@ -250,7 +249,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
     # 4 download
     broken = tiles.get("broken") or 0               # cut-short downloads (laz_check.py on the cluster)
     got, planned = tiles["downloaded"] - broken + tiles["empty"], tiles["planned"]
-    fetch_cmd = (f"{cd}\nconda activate urban-trees\n"
+    fetch_cmd = (f"conda activate urban-trees\n"
                  f"nohup python src/city/fetch.py --city-dir {city_dir} --tiles all --workers 4 \\\n"
                  f"  --pdal {c['pdal']} > fetch_{name}.log 2>&1 &\n"
                  f"# progress:\ntail -2 fetch_{name}.log")
@@ -259,7 +258,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         add("download", "Download the lidar", "partial",
             f"{broken} downloaded tile{'s are' if broken > 1 else ' is'} broken (cut short, cannot be read)"
             + (f": {ids}" if ids else ""), "cluster",
-            f"{cd}\nconda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n" + fetch_cmd.split("\n", 2)[2],
+            f"conda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n" + fetch_cmd.split("\n", 1)[1],
             "laz_check.py --fix deletes the broken files; fetch.py then downloads only the missing tiles. "
             "Afterwards process again (finished tiles are skipped).")
     elif plan and got >= planned:
@@ -274,7 +273,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
 
     # 5 census
     census = st.get("census") if st else None
-    census_cmd = f"{cd}\nconda activate pdal\npython src/city/census.py --city-dir {city_dir}"
+    census_cmd = f"conda activate pdal\npython src/city/census.py --city-dir {city_dir}"
     if census and census.get("has_survey"):
         add("census", "Census data", "done", f"{census['block_groups']} block groups with population and income", "cluster", "")
     else:
@@ -284,7 +283,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
 
     # greenness from NAIP aerial images (independent of the density runs)
     naip = st.get("naip") if st else None
-    naip_cmd = (f"{cd}\nconda activate pdal\n"
+    naip_cmd = (f"conda activate pdal\n"
                 f"python src/city/naip.py --city-dir {city_dir} --workers 4")
     expected = tiles["downloaded"]
     if naip and expected and naip["tiles"] >= expected:
@@ -310,7 +309,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
     else:
         add("buildings", "Buildings (USA Structures)", "todo",
             "Every building of at least 450 ft² with its use (residential, commercial…), height and floor area",
-            "cluster", f"{cd}\npython src/city/buildings.py --city {name} {outline_arg}" if has_outline else "",
+            "cluster", f"python src/city/buildings.py --city {name} {outline_arg}" if has_outline else "",
             "Login node, needs internet, a few minutes. Downloads from FEMA/ORNL's public map service, no key. "
             + ("" if has_outline else "Needs the official city outline first."))
     if pk and pk.get("residents_allocated_in_city") is not None:
@@ -322,7 +321,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         add("blocks", "Census blocks and residents per building", "partial" if pk else "todo",
             "Blocks are there; run again after the buildings to place the residents" if pk else
             "2020 Census residents per block, spread over the block's residential buildings by floor area",
-            "cluster", (f"{cd}\npython src/city/blocks.py --city {name} --state {city['state']} {outline_arg}"
+            "cluster", (f"python src/city/blocks.py --city {name} --state {city['state']} {outline_arg}"
                         if has_outline else ""),
             "Login node, needs internet. Downloads the state's block file once (Arizona: 204 MB) into data/census/tiger2020/. "
             "Run after the buildings step.")
@@ -340,14 +339,14 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
                        f"uses all points." if sparse else "")
         done_tiles = (r["tiles_processed"] + r["tiles_skipped"]) if r else 0
         # job name shown by squeue: <city>-<run>-<step>, e.g. san_diego-d4-process
-        process_cmd = (f"{cd}\nsbatch --job-name={name}-{tag}-process --time=01:30:00 --array=0-{n_jobs - 1} "
+        process_cmd = (f"sbatch --job-name={name}-{tag}-process --time=01:30:00 --array=0-{n_jobs - 1} "
                        f"--export=ALL,CITY={name},TARGET_DENSITY={dens},TAG={tag} hpc/city_process.slurm\n"
                        f"# watch the queue (full job names):\nsqueue --me -o \"%.18i %.32j %.2t %.10M %R\"")
         sc = SHORT_CHUNK.get(tag, 30)
         n_short = max(math.ceil(planned / sc), 1)
         short_why = (f"{n_short} GPU jobs of up to {sc} tiles on gpu_a100_short (at most 30 min each). A job that runs "
                      f"out of time leaves its finished tiles; submit the same command again for the rest.")
-        short_cmd = (f"{cd}\nsbatch --job-name={name}-{tag}-process {SHORT_PARTITION} "
+        short_cmd = (f"sbatch --job-name={name}-{tag}-process {SHORT_PARTITION} "
                      f"--array=0-{n_short - 1} "
                      f"--export=ALL,CITY={name},TARGET_DENSITY={dens},TAG={tag},CHUNK={sc} hpc/city_process.slurm\n"
                      f"# jobs that run out of time: submit the same command again (finished tiles are skipped)\n"
@@ -361,9 +360,9 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
             add(f"process_{tag}", f"Process at {label}", "partial",
                 f"{failed} tile{'s' if failed > 1 else ''} could not be processed" + (f": {ids}" if ids else "")
                 + " (the job log has the error; usually a broken download)", "cluster",
-                f"{cd}\nconda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n"
+                f"conda activate urban-trees\npython src/city/laz_check.py --city-dir {city_dir} --fix\n"
                 f"# if it deleted tiles: download them again (the Download step shows the command), then\n"
-                + process_cmd.split("\n", 1)[1],
+                + process_cmd,
                 "Processing again picks up only the tiles without results. If laz_check finds nothing, look at "
                 "the error in stats/<tile>.failed on the cluster.", run=tag)
             steps[-1]["command_short"] = short_cmd
@@ -396,7 +395,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
         tables_ok = bool(r and r.get("combined") and r.get("neighbourhoods") is not None
                          and not r.get("neighbourhoods_stale") and has_def and has_canopy and not no_canopy
                          and not needs_green)
-        tables_cmd = (f"{cd}\nconda activate pdal\n"
+        tables_cmd = (f"conda activate pdal\n"
                       f"python src/city/combine.py --city-dir {city_dir} --tag {tag} \\\n"
                       f"  --polygons {city_dir}/block_groups.geojson | tail -4")
         if tables_ok:
@@ -434,7 +433,7 @@ def build_steps(city: dict, st: dict | None) -> list[dict]:
             add(f"homes_{tag}", f"Trees around homes, {short}", "partial" if ex else "todo",
                 "Out of date: the result tables are newer, run again" if ex else
                 "Canopy, trees and crown volume within 0, 25, 50 and 100 m of every home, then per block, block group and city",
-                "cluster", (f"{cd}\nconda activate pdal\n"
+                "cluster", (f"conda activate pdal\n"
                             f"python src/city/building_exposure.py --city-dir {city_dir} --tag {tag} | tail -25") if ready_h else "",
                 "Needs this run's result tables and the residents per building. Login node, a few minutes.", run=tag)
 
@@ -636,8 +635,7 @@ def api_tile_at(name: str, lat: float, lon: float, run: str = ""):
     dens = int(dens) if float(dens).is_integer() else dens
     tag = f"explore_{run or 'full'}"
     login = f"{c['user']}@{c['host']}"
-    cluster = (f"cd {c['repo']}\n"
-               f"# the raw lidar of the tile (downloaded again only if it was cleaned up)\n"
+    cluster = (f"# the raw lidar of the tile (downloaded again only if it was cleaned up)\n"
                f"conda activate pdal\n"
                f"python src/city/fetch.py --city-dir data/cities/{name} --tiles {pos} --pdal {c.get('pdal', 'pdal')}\n"
                f"conda deactivate\n"
@@ -1055,7 +1053,7 @@ def refresh_commands() -> dict:
     if m:
         local = f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
     return dict(
-        cluster=f"cd {c['repo']}\npython src/city/status.py\npython src/city/people_status.py\npython src/city/map_points.py",
+        cluster=f"python src/city/status.py\npython src/city/map_points.py",
         pc=f"mkdir -p {local}\nrsync -av --delete \\\n  {c['user']}@{c['host']}:{c['data']}/cities/_dashboard/ \\\n  {local}/")
 
 
